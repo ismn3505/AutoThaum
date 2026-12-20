@@ -1,0 +1,16 @@
+# ключ подписи APK: никогда не выкладывать
+*.p12
+*.p12.txt
+*.jks
+*.keystore
+# личное и временное
+/screens/
+/history/
+/settings.json
+/aspects_custom.json
+/_dl/
+/dist/
+/build/
+/.claude/
+__pycache__/
+*.pyc

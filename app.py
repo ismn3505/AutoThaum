@@ -1,0 +1,1108 @@
+"""AutoThaum — шаблоны исследований Thaumcraft 4 по скриншотам.
+
+Перетащите скриншот(ы) стола исследований в окно (или Ctrl+V / «Открыть»).
+Программа распознаёт поле и запасы аспектов и рисует готовые схемы цепочек.
+"""
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, simpledialog
+
+from PIL import Image, ImageTk, ImageGrab
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from thaum import aspects as A, layout as L, recognize as R, solve as S, render as RN, theme as TH, guide as G  # noqa: E402
+
+try:
+    from tkinterdnd2 import TkinterDnD, DND_FILES
+    BaseTk = TkinterDnD.Tk
+    HAVE_DND = True
+except Exception:
+    BaseTk = tk.Tk
+    HAVE_DND = False
+
+def history_dir():
+    """Папка истории рядом с программой (если нельзя писать - в профиле пользователя)."""
+    base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+    for root in (base, os.path.join(os.environ.get("APPDATA", base), "AutoThaum")):
+        d = os.path.join(root, "history")
+        try:
+            os.makedirs(d, exist_ok=True)
+            test = os.path.join(d, ".w")
+            open(test, "w").close()
+            os.remove(test)
+            return d
+        except Exception:
+            continue
+    return None
+
+
+def settings_path():
+    d = history_dir()
+    return os.path.join(os.path.dirname(d), "settings.json") if d else None
+
+
+def load_settings():
+    p = settings_path()
+    try:
+        return json.load(open(p, encoding="utf-8")) if p and os.path.exists(p) else {}
+    except Exception:
+        return {}
+
+
+def save_settings(s):
+    p = settings_path()
+    if p:
+        try:
+            json.dump(s, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+        except Exception:
+            pass
+
+
+MODES = ["Обычные правила", "Одинаковые рядом соединяются"]
+
+
+def copy_image_to_clipboard(img):
+    """Кладёт картинку в буфер обмена Windows (CF_DIB)."""
+    import io
+    import ctypes
+    out = io.BytesIO()
+    img.convert("RGB").save(out, "BMP")
+    data = out.getvalue()[14:]
+    k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+    k32.GlobalAlloc.restype = ctypes.c_void_p
+    k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalLock.argtypes = [ctypes.c_void_p]
+    k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    u32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    u32.OpenClipboard(None)
+    u32.EmptyClipboard()
+    h = k32.GlobalAlloc(0x0002, len(data))
+    p = k32.GlobalLock(h)
+    ctypes.memmove(p, data, len(data))
+    k32.GlobalUnlock(h)
+    u32.SetClipboardData(8, h)
+    u32.CloseClipboard()
+
+
+class App(BaseTk):
+    def __init__(self):
+        super().__init__()
+        self.title("AutoThaum — шаблоны исследований Thaumcraft 4")
+        self.geometry("1420x860")
+        self.minsize(1000, 600)
+        self.tpl = None
+        self.digits = None
+        self.sprites = None
+        self.shots = []            # [(имя, Analysis)]
+        self.cells = {}            # (q,r) -> {'exists':bool, 'aspect':str|None}
+        self.radius = 0
+        self._recognized = None    # снимок распознанного поля для «Сбросить»
+        self.inv = {}              # аспект -> int | None
+        self.solutions = []
+        self.result_imgs = []
+        self._preview = None
+        self._busy = False
+        self._searching = False
+        self._last = None
+        try:
+            self._icon = tk.PhotoImage(file=next((q for q in (os.path.join(os.path.dirname(sys.executable if getattr(sys, "frozen", False) else __file__), "icon.png"), os.path.join(R.data_dir(), "app.png")) if os.path.exists(q))))
+            self.iconphoto(True, self._icon)
+        except Exception:
+            pass
+        self.settings = load_settings()
+        self.theme_name = self.settings.get("theme", TH.DEFAULT_THEME)
+        if self.theme_name not in TH.THEMES:
+            self.theme_name = TH.DEFAULT_THEME
+        self.pc = TH.palette(self.theme_name)
+        self.font_family = TH.setup_style(self, self.pc)
+        self.configure(bg=self.pc["panel"])
+        self._make_tile()
+        self._build_ui()
+        self._apply_canvas_colors()
+        self.bind("<Control-KeyPress>", self._ctrl_key)
+        if HAVE_DND:
+            self.drop_target_register(DND_FILES)
+            self.dnd_bind("<<Drop>>", self._on_drop)
+        threading.Thread(target=self._load_resources, daemon=True).start()
+        if "--load" in sys.argv:          # для проверки: загрузить файлы и сразу решить
+            files = sys.argv[sys.argv.index("--load") + 1:]
+            self.after(2500, lambda: self.add_files(files))
+            self.after(9000, self.find)
+
+    # ------------------------------------------------------------------ UI
+    def _build_ui(self):
+        self.header = tk.Canvas(self, height=52, highlightthickness=0, bd=0)
+        self.header.pack(fill="x")
+        mk = lambda text, cmd: ttk.Button(self.header, text=text, command=cmd)
+        self.go = mk("Найти шаблоны", self.find)
+        self.go.configure(state="disabled")
+        self.mode = ttk.Combobox(self.header, values=MODES, state="readonly", width=22)
+        self.mode.current(0)
+        self.theme_box = ttk.Combobox(self.header, values=list(TH.THEMES), state="readonly", width=9)
+        self.theme_box.set(self.theme_name)
+        self.theme_box.bind("<<ComboboxSelected>>", lambda e: self.set_theme(self.theme_box.get()))
+        # элементы шапки по порядку: ("w", виджет) или ("t", текст)
+        self._hdr = [("w", mk("Открыть скриншоты…", self.open_files)), ("w", mk("Вставить (Ctrl+V)", self.paste)),
+                     ("w", mk("Очистить", self.clear)), ("t", "Правила:"), ("w", self.mode), ("w", self.go),
+                     ("w", mk("История", self.open_history)), ("w", mk("Как получить аспекты", self.open_guide)), ("w", mk("Справка (F1)", self.open_help)), ("t", "Тема:"), ("w", self.theme_box)]
+        self._hdr_ids = []
+        for kind, obj in self._hdr:
+            if kind == "w":
+                self._hdr_ids.append(self.header.create_window(0, 0, anchor="nw", window=obj, tags="hdr"))
+            else:
+                self._hdr_ids.append(self.header.create_text(0, 0, anchor="nw", text=obj, tags="hdr",
+                                                             font=(self.font_family, 10, "bold")))
+        self.header.bind("<Configure>", self._layout_header)
+        self.status = tk.StringVar(value="Загрузка ресурсов…")
+        ttk.Label(self, textvariable=self.status, style="Muted.TLabel", padding=(10, 3)).pack(fill="x")
+
+        pw = ttk.PanedWindow(self, orient="horizontal")
+        pw.pack(fill="both", expand=True, padx=6, pady=6)
+        left = ttk.LabelFrame(pw, text="Редактор поля: выберите аспект в палитре и кликайте/ведите по клеткам")
+        pw.add(left, weight=5)
+        bar = ttk.Frame(left)
+        bar.pack(fill="x", padx=4, pady=(4, 0))
+        ttk.Label(bar, text="Радиус:").pack(side="left")
+        ttk.Button(bar, text="−", width=3, command=lambda: self._change_radius(-1)).pack(side="left", padx=(2, 0))
+        self.rad_var = tk.StringVar(value="–")
+        ttk.Label(bar, textvariable=self.rad_var, width=3, anchor="center").pack(side="left")
+        ttk.Button(bar, text="+", width=3, command=lambda: self._change_radius(1)).pack(side="left", padx=(0, 10))
+        ttk.Button(bar, text="Стандартное", command=self._standard).pack(side="left", padx=2)
+        ttk.Button(bar, text="Очистить поле", command=self._clear_aspects).pack(side="left", padx=2)
+        ttk.Button(bar, text="Сбросить к распознанному", command=self._reset_recognized).pack(side="left", padx=2)
+        self.board = tk.Canvas(left, width=420, height=300, highlightthickness=0)
+        self.board.pack(fill="both", expand=True, padx=4, pady=(4, 0))
+        self.hint_var = tk.StringVar(value="Перетащите сюда скриншот стола исследований (можно несколько: страницы списка аспектов)")
+        ttk.Label(left, textvariable=self.hint_var, style="Muted.TLabel").pack(fill="x", padx=6)
+        self.pal = tk.Canvas(left, height=100, highlightthickness=0)
+        self.pal.pack(fill="x", padx=4, pady=4)
+        self.tool = "hand"          # hand | erase | hole | <имя аспекта>
+        self._drag = None           # {'aspect':..., 'src': клетка|None}
+        self._ghost = None
+        self._ghost_img = None
+        self.board.bind("<ButtonPress-1>", self._board_press)
+        self.board.bind("<B1-Motion>", self._board_motion)
+        self.board.bind("<ButtonRelease-1>", self._board_release)
+        self.board.bind("<Button-3>", self._board_erase)
+        self.pal.bind("<ButtonPress-1>", self._pal_press)
+        self.pal.bind("<B1-Motion>", self._pal_motion)
+        self.pal.bind("<ButtonRelease-1>", self._pal_release)
+        self.pal.bind("<Motion>", self._pal_hover)
+        self.pal.bind("<Configure>", self._pal_resized)
+        self.bind("<Escape>", lambda e: self._select_tool("hand"))
+        self.bind("<F1>", lambda e: self.open_help())
+        self.bind("<F2>", lambda e: self.open_guide())
+        self.board.bind("<Configure>", lambda e: self._show_board())
+
+        res = ttk.LabelFrame(pw, text="Готовые шаблоны (двойной клик — во весь размер)")
+        pw.add(res, weight=3)
+        self.canvas = tk.Canvas(res, height=240, highlightthickness=0)
+        vs_ = ttk.Scrollbar(res, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=vs_.set)
+        vs_.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-1 * (e.delta // 120), "units"))
+        self.inner = ttk.Frame(self.canvas)
+        self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self._res_job = None
+        self._res_h = 0
+        self.canvas.bind("<Configure>", self._results_resized)
+        self.canvas.bind("<Configure>", lambda e: (self._paint_bg(self.canvas), self._results_resized(e)))
+
+
+    # ---------------------------------------------------------------- тема
+    def _make_tile(self):
+        seed = 7 if self.theme_name == "Тёмная" else 11
+        self._tile_pil = TH.wood_tile(self.pc["wood"], self.pc["wood_dark"], seed=seed)
+        self._tile = ImageTk.PhotoImage(self._tile_pil)
+
+    def _paint_bg(self, cv):
+        """Текстура досок на фоне холста."""
+        cv.delete("bgtile")
+        tw, th = self._tile_pil.size
+        W, H = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
+        for x in range(0, W, tw):
+            for y in range(0, H, th):
+                cv.create_image(x, y, image=self._tile, anchor="nw", tags="bgtile")
+        cv.tag_lower("bgtile")
+
+    def _apply_canvas_colors(self):
+        for cv in (self.header, self.board, self.pal, self.canvas):
+            cv.configure(bg=self.pc["wood_dark_hex"])
+
+    def _layout_header(self, ev=None):
+        W = max(self.header.winfo_width(), 300)
+        x, y, rowh = 10, 8, 0
+        for (kind, obj), iid in zip(self._hdr, self._hdr_ids):
+            if kind == "w":
+                w, h = obj.winfo_reqwidth(), obj.winfo_reqheight()
+            else:
+                bb = self.header.bbox(iid)
+                w, h = (bb[2] - bb[0], bb[3] - bb[1]) if bb else (60, 18)
+            if x + w > W - 8 and x > 10:           # не влезает - переносим на новую строку
+                x, y = 10, y + rowh + 6
+                rowh = 0
+            off = 0 if kind == "w" else (34 - h) // 2
+            self.header.coords(iid, x, y + off)
+            if kind == "t":
+                self.header.itemconfigure(iid, fill=self.pc["brass_light"] if self.theme_name == "Тёмная" else "#2a1706")
+            x += w + 8
+            rowh = max(rowh, 34 if kind == "t" else h)
+        need = y + max(rowh, 30) + 8
+        if abs(int(self.header.cget("height")) - need) > 1:
+            self.header.configure(height=need)
+        self._paint_bg(self.header)
+        self.header.tag_raise("hdr")
+
+    def set_theme(self, name):
+        if name not in TH.THEMES or name == self.theme_name:
+            return
+        self.theme_name = name
+        self.pc = TH.palette(name)
+        TH.setup_style(self, self.pc)
+        self.configure(bg=self.pc["panel"])
+        self._make_tile()
+        self._apply_canvas_colors()
+        if self.sprites is not None:
+            self.sprites.dark = (name == "Тёмная")
+        self._pal_imgs = {}
+        self.settings["theme"] = name
+        if getattr(self, "_guide_win", None) and self._guide_win.winfo_exists():
+            self._guide_win.destroy()                # перерисовать в новых цветах
+            self.after(50, self.open_guide)
+        save_settings(self.settings)
+        self._layout_header()
+        self._show_board()
+        if hasattr(self, "pal_items"):
+            self._draw_palette()
+        self._paint_bg(self.canvas)
+        self.canvas.tag_lower("bgtile")
+        if getattr(self, "_last", None) and self.result_imgs:
+            sols, ex, note = self._last
+            self.result_imgs = [RN.render(s, ex, self.sprites, sc=1.8, title=f"Вариант {i + 1} · {s.cost} клеток", subtitle=note) for i, s in enumerate(sols)]
+        self._res_h = 0
+        self._layout_results()
+
+    # ------------------------------------------------------------- ресурсы
+    def _load_resources(self):
+        try:
+            self.tpl = R.Templates()
+            self.digits = R.Digits()
+            self.sprites = RN.Sprites(self.tpl)
+            self.after(0, self._build_palette)
+            self.after(0, lambda: self.status.set("Готово. Перетащите скриншот в окно."
+                                                  + ("" if HAVE_DND else " (перетаскивание недоступно — используйте «Открыть»)")))
+        except Exception:
+            traceback.print_exc()
+            self.after(0, lambda: self.status.set("Ошибка загрузки иконок: папка data повреждена?"))
+
+    # --------------------------------------------------------------- ввод
+    def _on_drop(self, event):
+        self.add_files([p for p in self.tk.splitlist(event.data)])
+
+    def open_files(self):
+        fs = filedialog.askopenfilenames(title="Скриншоты", filetypes=[("Изображения", "*.png *.jpg *.jpeg *.bmp"), ("Все", "*.*")])
+        if fs:
+            self.add_files(list(fs))
+
+    def paste(self):
+        try:
+            im = ImageGrab.grabclipboard()
+        except Exception:
+            im = None
+        if isinstance(im, Image.Image):
+            self._analyze_async([("из буфера", im)])
+        elif isinstance(im, list):
+            self.add_files(im)
+        else:
+            self.status.set("В буфере обмена нет изображения.")
+
+    def add_files(self, paths):
+        items = []
+        for p in paths:
+            try:
+                items.append((os.path.basename(p), Image.open(p).convert("RGB")))
+            except Exception:
+                self.status.set(f"Не удалось открыть: {p}")
+        if items:
+            self._analyze_async(items)
+
+    def _ctrl_key(self, ev):
+        """Сочетания по физической клавише: работают в любой раскладке."""
+        if ev.keycode == 86:              # V (в русской раскладке - М)
+            self.paste()
+            return "break"
+
+    def clear(self):
+        self.result_imgs, self._last = [], None
+        self.shots, self.cells, self.inv, self.solutions = [], {}, {}, []
+        self.radius = 0
+        self._recognized = None
+        self._after_field_change()
+        self._fill_inv()
+        for w in self.inner.winfo_children():
+            w.destroy()
+        self.go.configure(state="disabled")
+        self.status.set("Очищено.")
+
+    # ------------------------------------------------------------ анализ
+    def _analyze_async(self, items):
+        if self.tpl is None:
+            self.status.set("Ресурсы ещё загружаются…")
+            return
+        if self._busy:
+            return
+        self._busy = True
+        self.status.set("Распознаю скриншот…")
+
+        def work():
+            out, err = [], None
+            for name, im in items:
+                try:
+                    out.append((name, R.analyze(im, self.tpl, self.digits)))
+                except Exception as e:
+                    err = f"{name}: {e}"
+                    traceback.print_exc()
+            self.after(0, lambda: self._analyzed(out, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _analyzed(self, out, err):
+        self._busy = False
+        if err:
+            self.status.set("Ошибка распознавания — " + err)
+        for name, an in out:
+            self.shots.append((name, an))
+            if any(v["icon"] for v in an.cells.values()):
+                self.cells = {k: {"exists": v["exists"], "aspect": v["aspect"] if v["icon"] else None}
+                              for k, v in an.cells.items() if v["exists"] or max(abs(k[0]), abs(k[1]), abs(k[0] + k[1])) <= an.radius}
+                self.radius = an.radius
+                self._recognized = ({k: dict(v) for k, v in self.cells.items()}, self.radius)
+        # запас: свежие скриншоты важнее
+        merged = R.merge_inventory([a for _, a in reversed(self.shots)])
+        old = dict(self.inv)
+        for k, v in merged.items():
+            if k in old and old[k] != merged[k] and old[k] is not None and v is not None and self._user_edited(k):
+                continue
+            self.inv[k] = v
+        self._after_field_change()
+        self._fill_inv()
+        if self.cells:
+            n = sum(1 for v in self.cells.values() if v["aspect"])
+            self.status.set(f"Скриншотов: {len(self.shots)}. На поле стоят аспектов: {n}. "
+                            f"Дыр: {sum(1 for v in self.cells.values() if not v['exists'])}. Проверьте поле и нажмите «Найти шаблоны».")
+        else:
+            self.status.set("Поле исследования не найдено на скриншоте.")
+
+    def _user_edited(self, k):
+        return k in getattr(self, "_edited", set())
+
+    # ----------------------------------------------------------- превью
+    def _board_cells(self):
+        ex = {c for c, v in self.cells.items() if v["exists"]}
+        if not self.cells:
+            return set(), set()
+        ghost = set(L.hex_cells(self.radius)) - ex
+        return ex, ghost
+
+    # ---- размер и состав поля
+    def _rebuild_cells(self, radius, keep=True):
+        new = {}
+        for c in L.hex_cells(radius):
+            old = self.cells.get(c) if keep else None
+            new[c] = dict(old) if old else {"exists": True, "aspect": None}
+        self.cells = new
+        self.radius = radius
+
+    def _after_field_change(self):
+        self.rad_var.set(str(self.radius) if self.cells else "–")
+        n = sum(1 for v in self.cells.values() if v["exists"] and v["aspect"])
+        self.go.configure(state="normal" if n >= 2 and not self._searching else "disabled")
+        self._show_board()
+
+    def _change_radius(self, d):
+        r = (self.radius if self.cells else 3) + d
+        if not 1 <= r <= 6:
+            return
+        self._rebuild_cells(r, keep=bool(self.cells))
+        self._after_field_change()
+
+    def _standard(self):
+        """Стандартное поле: полный шестиугольник без аспектов (радиус сохраняется, по умолчанию 3)."""
+        self._rebuild_cells(self.radius or 3, keep=False)
+        self._after_field_change()
+        self.status.set("Стандартное поле. Выберите аспект в палитре и расставьте его на клетки, лишние гексы уберите инструментом «Дыра».")
+
+    def _clear_aspects(self):
+        for v in self.cells.values():
+            v["aspect"] = None
+        self._after_field_change()
+
+    def _reset_recognized(self):
+        if self._recognized:
+            cells, rad = self._recognized
+            self.cells = {k: dict(v) for k, v in cells.items()}
+            self.radius = rad
+            self._after_field_change()
+        else:
+            self.status.set("Распознанного поля пока нет.")
+
+    TILE = 40
+    COLS = 18
+
+    def _pal_resized(self, ev):
+        """Палитра перестраивается по ширине окна: больше колонок - меньше строк, всё помещается."""
+        if not hasattr(self, "pal_items"):
+            return
+        cols = max(6, (ev.width - 6) // (self.TILE + 2))
+        if cols != self.COLS:
+            self.COLS = cols
+            rows = -(-len(self.pal_items) // cols)
+            self.pal.configure(height=rows * (self.TILE + 2) + 6)
+            self._draw_palette()
+
+    def _build_palette(self):
+        self.pal_items = [("hand", "Рука: перетаскивать аспекты на поле"), ("erase", "Ластик: убрать аспект с клетки"),
+                          ("hole", "Дыра: убрать/вернуть клетку")] + [(a, a) for a in A.ALL]
+        self._pal_imgs = {}
+        self.pal.event_generate("<Configure>")
+        self._draw_palette()
+
+    def _draw_palette(self):
+        if hasattr(self, "sprites"):
+            self.sprites.dark = (self.theme_name == "Тёмная")
+        self.pal.delete("all")
+        self._paint_bg(self.pal)
+        T = self.TILE
+        for k, (key, label) in enumerate(self.pal_items):
+            x, y = (k % self.COLS) * (T + 2) + 3, (k // self.COLS) * (T + 2) + 3
+            sel = key == self.tool
+            self.pal.create_rectangle(x - 2, y - 2, x + T, y + T, fill=self.pc["sel"] if sel else self.pc["tile"],
+                                      outline=self.pc["brass_light"] if sel else self.pc["tile_edge"], width=2 if sel else 1)
+            if key in ("hand", "erase", "hole"):
+                self.pal.create_text(x + T / 2 - 1, y + T / 2 - 1, text={"hand": "✋", "erase": "✕", "hole": "⬡"}[key],
+                                     font=("Segoe UI Symbol", 13), fill="#201004" if (sel or self.theme_name == "Светлая") else self.pc["text"])
+            else:
+                if key not in self._pal_imgs:
+                    self._pal_imgs[key] = ImageTk.PhotoImage(self.sprites.get(key, T - 4))
+                self.pal.create_image(x + T / 2 - 1, y + T / 2 - 1, image=self._pal_imgs[key])
+
+    def _pal_at(self, ev):
+        T = self.TILE + 2
+        col, row = (ev.x - 1) // T, (ev.y - 1) // T
+        k = row * self.COLS + col
+        if 0 <= col < self.COLS and 0 <= k < len(self.pal_items):
+            return self.pal_items[k][0]
+        return None
+
+    def _pal_hover(self, ev):
+        key = self._pal_at(ev)
+        if key:
+            self.hint_var.set(dict(self.pal_items)[key])
+
+    def _select_tool(self, key):
+        self.tool = key
+        if hasattr(self, "pal_items"):
+            self._draw_palette()
+
+    def _pal_press(self, ev):
+        key = self._pal_at(ev)
+        if not key:
+            return
+        self._select_tool(key)
+        self._drag = {"aspect": key, "src": None} if key in A.ALL else None
+
+    def _pal_motion(self, ev):
+        if self._drag:
+            self._move_ghost(ev.x_root, ev.y_root, self._drag["aspect"])
+
+    def _pal_release(self, ev):
+        if self._drag:
+            c = self._cell_at_root(ev.x_root, ev.y_root)
+            if c is not None:
+                self._set_cell(c, True, self._drag["aspect"])
+        self._end_drag()
+
+    # ---- поле
+    def _show_board(self):
+        ex, ghost = self._board_cells()
+        self.board.delete("all")
+        self._paint_bg(self.board)
+        self._board_off = (0, 0)
+        if not ex or self.sprites is None:
+            self.board.create_text(self.board.winfo_width() / 2, self.board.winfo_height() / 2,
+                                   text="Перетащите сюда скриншот стола исследований\n(можно несколько: страницы списка аспектов)",
+                                   justify="center", fill=self.pc["brass_light"] if self.theme_name == "Тёмная" else "#2a1706",
+                                   font=(self.font_family, 13, "bold"))
+            self._preview = None
+            self._board_pos = {}
+            return
+        fixed = {c: v["aspect"] for c, v in self.cells.items() if v["exists"] and v["aspect"]}
+        sol = S.Solution({}, fixed, [], {}, [], 0)
+        img = RN.render(sol, ex, self.sprites, sc=2.6, ghost=ghost)
+        cw, ch = max(self.board.winfo_width(), 50), max(self.board.winfo_height(), 50)
+        k = min(1.0, (ch - 6) / img.height, (cw - 6) / img.width)     # поле подгоняется под размер холста
+        pos = dict(img.cellpos)
+        if k < 1.0:
+            img = img.resize((max(int(img.width * k), 1), max(int(img.height * k), 1)), Image.LANCZOS)
+            pos = {c: (x * k, y * k) for c, (x, y) in pos.items()}
+        self._board_pos = pos
+        ps = list(pos.values())            # вся площадь клетки: от центра до вершины
+        step = min((((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 for i, a in enumerate(ps) for b in ps[:i]), default=L.HEX_R * 4 * k)
+        self._hit_r = step * 0.578
+        self._board_size = img.size
+        self._preview = ImageTk.PhotoImage(img)
+        ox, oy = max((cw - img.width) // 2, 0), max((ch - img.height) // 2, 0)
+        self._board_off = (ox, oy)
+        self.board.create_image(ox, oy, image=self._preview, anchor="nw")
+
+    def _cell_at(self, x, y):
+        """Клетка под точкой холста (x,y) или None."""
+        ox, oy = self._board_off
+        best, bd = None, getattr(self, "_hit_r", L.HEX_R * 1.3) ** 2
+        for c, (cx, cy) in getattr(self, "_board_pos", {}).items():
+            d = (cx + ox - x) ** 2 + (cy + oy - y) ** 2
+            if d < bd:
+                best, bd = c, d
+        return best
+
+    def _cell_at_root(self, rx, ry):
+        return self._cell_at(rx - self.board.winfo_rootx(), ry - self.board.winfo_rooty())
+
+    def _paint(self, c):
+        if c is None or c not in self.cells:
+            return
+        if self.tool == "erase":
+            self.cells[c]["aspect"] = None
+        elif self.tool == "hole":
+            self.cells[c] = {"exists": not self.cells[c]["exists"], "aspect": None}
+        elif self.tool in A.ALL:
+            self.cells[c] = {"exists": True, "aspect": self.tool}
+        else:
+            return
+        self._after_field_change()
+
+    def _board_press(self, ev):
+        c = self._cell_at(ev.x, ev.y)
+        self._last_painted = c
+        if c is None:
+            return
+        if self.tool == "hand":
+            a = self.cells.get(c, {}).get("aspect")
+            if a:
+                self._drag = {"aspect": a, "src": c}
+                self._move_ghost(ev.x_root, ev.y_root, a)
+        elif self.tool == "hole":
+            self._paint(c)
+        else:
+            self._paint(c)
+
+    def _board_motion(self, ev):
+        if self._drag and self._drag["src"] is not None:
+            self._move_ghost(ev.x_root, ev.y_root, self._drag["aspect"])
+            return
+        if self.tool in A.ALL or self.tool == "erase":
+            c = self._cell_at(ev.x, ev.y)
+            if c is not None and c != self._last_painted:
+                self._last_painted = c
+                self._paint(c)
+
+    def _board_release(self, ev):
+        d = self._drag
+        if d and d["src"] is not None:
+            dst = self._cell_at_root(ev.x_root, ev.y_root)
+            src = d["src"]
+            if dst is None:                      # вынесли за поле — убрать
+                self.cells[src]["aspect"] = None
+            elif dst != src and self.cells[dst]["exists"]:
+                other = self.cells[dst]["aspect"]
+                self.cells[dst]["aspect"] = d["aspect"]
+                self.cells[src]["aspect"] = other   # меняем местами (если там пусто — просто переносим)
+            self._after_field_change()
+        self._end_drag()
+
+    def _board_erase(self, ev):
+        c = self._cell_at(ev.x, ev.y)
+        if c is not None and c in self.cells:
+            self.cells[c]["aspect"] = None
+            self._after_field_change()
+
+    def _move_ghost(self, rx, ry, aspect):
+        x, y = rx - self.board.winfo_rootx(), ry - self.board.winfo_rooty()
+        if self._ghost_img is None or self._ghost_img[0] != aspect:
+            self._ghost_img = (aspect, ImageTk.PhotoImage(self.sprites.get(aspect, 34)))
+        if self._ghost is None:
+            self._ghost = self.board.create_image(x, y, image=self._ghost_img[1])
+        else:
+            self.board.itemconfigure(self._ghost, image=self._ghost_img[1])
+            self.board.coords(self._ghost, x, y)
+
+    def _end_drag(self):
+        self._drag = None
+        if self._ghost is not None:
+            self.board.delete(self._ghost)
+            self._ghost = None
+
+    def _set_cell(self, c, exists, aspect):
+        self.cells[c] = {"exists": exists, "aspect": aspect}
+        self._after_field_change()
+
+    # ------------------------------------------------------------- запас
+    def _fill_inv(self):
+        """Панели запаса в окне больше нет: количества берутся со скриншотов (непрочитанные считаются как UNKNOWN_COUNT)."""
+        return
+
+    # ------------------------------------------------------------ решение
+    def _field(self):
+        """Снимок поля: (клетки, аспекты, одинаковые соединяются)."""
+        ex, _ = self._board_cells()
+        return (frozenset(ex), {c: v["aspect"] for c, v in self.cells.items() if v["exists"] and v["aspect"]},
+                self.mode.current() == 1)
+
+    def find(self):
+        if self._searching:
+            return
+        field = ex, fixed, sl = self._field()
+        if len(fixed) < 2:
+            messagebox.showinfo("AutoThaum", "На поле меньше двух аспектов — соединять нечего.")
+            return
+        self._searching = True
+        self.go.configure(state="disabled")
+        self.status.set("Ищу кратчайшие цепочки…")
+
+        def work():
+            sols, proven, why, err = [], False, "", None
+            try:
+                possible, why = S.diagnose(ex, fixed, same_links=sl)
+                if possible:
+                    sols, proven = S.solve_shortest(ex, fixed, same_links=sl)
+                    if not sols and not proven:      # точный поиск не успел - подбираем и оставляем самые короткие
+                        found, _m = S.solve_auto(ex, fixed, {a: 999 for a in A.ALL}, same_links=sl, tries=600)
+                        sols = [s for s in found if s.cost == found[0].cost]
+            except Exception as e:
+                traceback.print_exc()
+                err = str(e)
+            self.after(0, lambda: self._solved(field, sols, proven, why, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _solved(self, field, sols, proven, why, err):
+        self._searching = False
+        ex, fixed, sl = field
+        self.go.configure(state="normal" if len(self._field()[1]) >= 2 else "disabled")
+        if self._field() != field:
+            if self.cells:
+                self.status.set("Поле изменилось во время поиска. Нажмите «Найти шаблоны» ещё раз.")
+            return
+        for w in self.inner.winfo_children():
+            w.destroy()
+        self.result_imgs, self._last = [], None
+        if err:
+            self.status.set("Ошибка: " + err)
+            return
+        if not sols:
+            self.status.set(why)
+            return
+        note = "одинаковые аспекты рядом соединяются" if sl else None
+        self.status.set(f"Кратчайших схем: {len(sols)}, добавить аспектов: {sols[0].cost}."
+                        + (" Короче не бывает." if proven else " Возможно, есть и короче: поле слишком сложное для полной проверки."))
+        self._last = (sols, ex, note)
+        for i, s in enumerate(sols):
+            self.result_imgs.append(RN.render(s, ex, self.sprites, sc=1.8, title=f"Вариант {i + 1} · {s.cost} клеток", subtitle=note))
+        self._res_h = 0
+        self._layout_results()
+        self._save_history(sols, "same" if sl else "strict")
+
+    def _results_resized(self, ev):
+        if self._res_job:
+            self.after_cancel(self._res_job)
+        self._res_job = self.after(120, self._layout_results)
+
+    def _layout_results(self):
+        self._res_job = None
+        if not self.result_imgs:
+            return
+        cw = self.canvas.winfo_width()
+        if cw < 80 or (abs(cw - self._res_h) < 6 and self.inner.winfo_children()):
+            return
+        self._res_h = cw
+        for w in self.inner.winfo_children():
+            w.destroy()
+        self._thumbs = []
+        avail = max(cw - 24, 120)         # ширина панели справа; шаблоны идут столбиком с прокруткой
+        for i, img in enumerate(self.result_imgs):
+            k = min(1.0, avail / img.width)
+            th = img.resize((max(int(img.width * k), 1), max(int(img.height * k), 1)), Image.LANCZOS)
+            ph = ImageTk.PhotoImage(th)
+            self._thumbs.append(ph)
+            fr = ttk.Frame(self.inner, padding=4)
+            fr.pack(side="top", anchor="n", pady=2)
+            lab = tk.Label(fr, image=ph, bd=0, cursor="hand2")
+            lab.pack()
+            lab.bind("<Double-1>", lambda e, im=img, n=i: self._open_full(im, n))
+            lab.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-1 * (e.delta // 120), "units"))
+            bar = ttk.Frame(fr)
+            bar.pack(pady=2)
+            ttk.Button(bar, text="Сохранить", command=lambda im=img, n=i: self.save(im, n)).pack(side="left", padx=2)
+            ttk.Button(bar, text="Копировать", command=lambda im=img: self.copy(im)).pack(side="left", padx=2)
+        self.canvas.yview_moveto(0)
+
+    def _open_full(self, img, n):
+        win = tk.Toplevel(self)
+        win.title(f"Вариант {n + 1}")
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        win.geometry(f"{min(img.width + 24, sw - 80)}x{min(img.height + 24, sh - 120)}")
+        cv = tk.Canvas(win, bg="#e9dfc4", highlightthickness=0)
+        vs = ttk.Scrollbar(win, orient="vertical", command=cv.yview)
+        hs = ttk.Scrollbar(win, orient="horizontal", command=cv.xview)
+        cv.configure(yscrollcommand=vs.set, xscrollcommand=hs.set, scrollregion=(0, 0, img.width, img.height))
+        vs.pack(side="right", fill="y")
+        hs.pack(side="bottom", fill="x")
+        cv.pack(fill="both", expand=True)
+        ph = ImageTk.PhotoImage(img)
+        cv.image = ph
+        cv.create_image(0, 0, image=ph, anchor="nw")
+
+    # ------------------------------------------------------------- справка
+    HELP = [
+        ("Что делает программа", """Вы даёте скриншот стола исследований Thaumcraft 4, а программа находит готовые схемы: какие аспекты поставить в пустые клетки, чтобы соединить все аспекты, уже стоящие на поле. Результат - маленькие картинки с гексами, иконками и линиями соединений."""),
+        ("Быстрый старт", """1. Перетащите скриншот в окно, либо нажмите «Открыть скриншоты…», либо Ctrl+V (вставить из буфера).
+2. Программа распознает поле и покажет его слева в редакторе. Проверьте, что аспекты на нём стоят верно.
+Если какой-то аспект определился неверно, поставьте правильный из палитры.
+3. Нажмите «Найти шаблоны». Справа появятся до четырёх самых коротких схем: в них меньше всего аспектов.
+4. «Сохранить» записывает PNG, «Копировать» кладёт картинку в буфер обмена. Двойной клик по шаблону открывает его во весь размер."""),
+        ("Правила соединения", """Соседние клетки соединяются, если один аспект входит в состав другого (например, Lux = Aer + Ignis, поэтому Lux соединяется и с Aer, и с Ignis). Одинаковые аспекты рядом НЕ соединяются.
+Список «Правила» вверху: «Обычные правила» - так работает игра; «Одинаковые рядом соединяются» - только если у вас сервер с изменёнными правилами."""),
+        ("Редактор поля", """• Палитра внизу: ✋ рука, ✕ ластик, ⬡ дыра и иконки аспектов.
+• Аспект из палитры можно перетащить на клетку или выбрать и кликать/вести по клеткам.
+• Аспекты на поле можно переставлять перетаскиванием; клетка с аспектом, перетащенная на другую, меняется с ней местами.
+• Перетащите аспект за пределы поля или нажмите правой кнопкой - он удалится.
+• Если на пергаменте вместо клетки пустое место, программа сама отмечает его дырой (бледная клетка).
+• ⬡ «Дыра» убирает клетку совсем (цепочка через неё не пройдёт); клик по дыре возвращает клетку.
+• Радиус − / + меняет размер поля. «Стандартное» - радиус 3, «Очистить поле» - убрать все аспекты, «Сбросить к распознанному» - вернуть то, что прочитано со скриншота.
+• Esc - снова выбрать «руку».
+Подсказка к инструменту показывается над палитрой при наведении."""),
+        ("Если решения нет", """Внизу окна (в строке состояния) программа пишет причину: какая пара аспектов не соединяется, какой аспект замурован дырами, или что все цепочки вместе не помещаются (тогда увеличьте радиус или уберите дыры). Количество аспектов в запасе не учитывается: считается, что всех хватает."""),
+        ("Как получить аспекты", """Кнопка «Как получить аспекты» (F2) открывает пошаговый гайд для Minecraft с Thaumcraft 4. В нём две вкладки: «Таумометр» - что и в каком порядке сканировать, и «Соединение» - как получить каждый аспект на столе исследований."""),
+        ("История", """Каждый найденный набор сохраняется. Кнопка «История»: просмотр записей, «Показать в окне» - вернуть схемы справа, «Загрузить поле» - вернуть поле в редактор, «Папка» - открыть файлы, «Удалить». Файлы лежат в папке history рядом с программой (или в %APPDATA%\\AutoThaum)."""),
+        ("Темы и иконки", """«Тема» вверху переключает тёмную и светлую темы; выбор запоминается. Тёмные и серые иконки аспектов подсвечены сиянием, чтобы их было видно на любом фоне.
+Для своей иконки окна положите icon.png рядом с программой. Если на сервере у аспекта другой состав, создайте aspects_custom.json рядом с программой: {"Invidia": ["Sensus", "Fames"]}."""),
+        ("Советы", """• Если скриншотов несколько (разные страницы списка аспектов), загрузите их все сразу.
+• Подписи аспектов на картинках - полные названия; число в легенде показывает, сколько раз аспект используется.
+• Окно можно менять в размере; границу между редактором и шаблонами можно двигать."""),
+    ]
+
+    def open_help(self):
+        if getattr(self, "_help_win", None) and self._help_win.winfo_exists():
+            self._help_win.lift()
+            return
+        win = self._help_win = tk.Toplevel(self)
+        win.title("Справка - AutoThaum")
+        win.geometry("760x640")
+        win.minsize(480, 360)
+        win.configure(bg=self.pc["panel"])
+        txt = tk.Text(win, wrap="word", bg=self.pc["field"], fg=self.pc["text"], relief="flat", padx=16, pady=12,
+                      font=(self.font_family, 11), spacing1=2, spacing3=4, insertbackground=self.pc["text"],
+                      highlightthickness=2, highlightbackground=self.pc["brass"], cursor="arrow")
+        sb = ttk.Scrollbar(win, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        txt.pack(fill="both", expand=True, padx=6, pady=6)
+        txt.tag_configure("h", font=(self.font_family, 13, "bold"), foreground=self.pc["brass_light"] if self.theme_name == "Тёмная" else "#5a3d0c",
+                          spacing1=12, spacing3=4)
+        txt.insert("end", "AutoThaum - инструкция\n", "h")
+        for head, body in self.HELP:
+            txt.insert("end", head + "\n", "h")
+            txt.insert("end", body + "\n")
+        txt.configure(state="disabled")
+        win.bind("<Escape>", lambda e: win.destroy())
+
+    # ------------------------------------------------------------- гайд по аспектам
+    def open_guide(self):
+        if getattr(self, "_guide_win", None) and self._guide_win.winfo_exists():
+            self._guide_win.lift()
+            return
+        if not hasattr(self, "sprites"):
+            return                                    # иконки ещё загружаются
+        win = self._guide_win = tk.Toplevel(self)
+        win.title("Как получить все аспекты - Thaumcraft 4")
+        win.geometry("820x720")
+        win.minsize(520, 380)
+        win.configure(bg=self.pc["panel"])
+        win.bind("<Escape>", lambda e: win.destroy())
+        self.sprites.dark = self.theme_name == "Тёмная"
+        big = {a: ImageTk.PhotoImage(self.sprites.get(a, 40)) for a in A.ALL}
+        small = {a: ImageTk.PhotoImage(self.sprites.get(a, 24)) for a in A.ALL}
+        win.images = (big, small)
+        nb = ttk.Notebook(win)
+        nb.pack(fill="both", expand=True, padx=6, pady=6)
+        accent = self.pc["brass_light"] if self.theme_name == "Тёмная" else "#5a3d0c"
+
+        def page(title):
+            fr = ttk.Frame(nb)
+            nb.add(fr, text=title)
+            tx = tk.Text(fr, wrap="word", bg=self.pc["field"], fg=self.pc["text"], relief="flat", padx=16, pady=10,
+                         font=(self.font_family, 11), spacing1=2, spacing3=2, highlightthickness=0, cursor="arrow")
+            sb = ttk.Scrollbar(fr, orient="vertical", command=tx.yview)
+            tx.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            tx.pack(fill="both", expand=True)
+            tx.tag_configure("h", font=(self.font_family, 14, "bold"), foreground=accent, spacing1=14, spacing3=6)
+            tx.tag_configure("name", font=(self.font_family, 12, "bold"), foreground=accent, spacing1=12)
+            tx.tag_configure("sub", lmargin1=34, lmargin2=34)
+            tx.tag_configure("b", font=(self.font_family, 11, "bold"))
+            tx.tag_configure("note", foreground=self.pc["muted"], lmargin1=34, lmargin2=34)
+            return tx
+
+        def pic(tx, imgs, a, *tags):
+            tx.image_create("end", image=imgs[a], padx=3, align="center")
+            for tg in tags:
+                tx.tag_add(tg, "end-2c")
+
+        def pair(tx, a):
+            c1, c2 = G.recipe(a)
+            pic(tx, small, c1, "sub")
+            tx.insert("end", f" {c1}  +  ", "sub")
+            pic(tx, small, c2, "sub")
+            tx.insert("end", f" {c2}", "sub")
+
+        def head(tx, n, names):
+            tx.insert("end", f"{n}. ", "name")
+            for a in names:
+                pic(tx, big, a, "name")
+                tx.insert("end", f" {a} ({G.MEANING[a]})   ", "name")
+            tx.insert("end", "\n")
+
+        # --- вкладка 1: таумометр
+        tx = page("Способ 1: таумометр")
+        tx.insert("end", "Подготовка\n", "h")
+        for i, s in enumerate(G.PREPARE, 1):
+            tx.insert("end", f"{i}. {s}\n")
+        tx.insert("end", "Как сканировать\n", "h")
+        tx.insert("end", "Возьмите таумометр в руку, наведите на блок, моба или брошенный на землю предмет и держите правую кнопку мыши, "
+                         "пока сканирование не закончится.\n"
+                         "Новый аспект откроется, только если вы уже знаете обе его составные части. Поэтому идите по порядку. "
+                         "Если таумометр пишет, что знаний не хватает, получите недостающий аспект соединением (вторая вкладка).\n"
+                         "Блоки (угольный, железный, золотой) дают больше очков, чем одиночные предметы.\n")
+        tx.insert("end", "По шагам\n", "h")
+        for n, (item, new, _, note) in enumerate(G.SCAN, 1):
+            head(tx, n, new)
+            if item:
+                tx.insert("end", "Сканировать: ", "sub")
+                tx.insert("end", item + "\n", ("sub", "b"))
+            for a in new:
+                tx.insert("end", ("Или соединить" if item else "Соединить") + (f" {a}" if len(new) > 1 else "") + ": ", "sub")
+                pair(tx, a)
+                tx.insert("end", "\n")
+            if note:
+                tx.insert("end", note + "\n", "note")
+        tx.configure(state="disabled")
+
+        # --- вкладка 2: соединение
+        tx2 = page("Способ 2: соединение")
+        tx2.insert("end", "Как соединять\n", "h")
+        tx2.insert("end", "1. Откройте стол исследований.\n2. Выберите два аспекта из списка, они встанут в два места внизу.\n"
+                          "3. Соедините их. Если пара верная, получится новый аспект.\n"
+                          "Одно соединение тратит по одному очку каждого из двух аспектов и даёт одно очко нового. "
+                          "Очки первичных аспектов пополняются сканированием: земля и камень дают Terra, вода - Aqua, "
+                          "лава - Ignis, булыжник - Perditio.\n"
+                          "Порядок ниже такой, что обе части каждого аспекта уже получены раньше.\n")
+        order = G.combine_order()
+        tx2.insert("end", "По шагам\n", "h")
+        own = [a for a in order if a not in G.ADDON]
+        for n, a in enumerate(own, 1):
+            head(tx2, n, [a])
+            pair(tx2, a)
+            tx2.insert("end", "\n")
+        tx2.insert("end", "Аспекты из аддонов\n", "h")
+        tx2.insert("end", "В самом Thaumcraft этих аспектов нет, они есть на вашем сервере.\n")
+        for n, a in enumerate([a for a in order if a in G.ADDON], len(own) + 1):
+            head(tx2, n, [a])
+            pair(tx2, a)
+            tx2.insert("end", "\n")
+            tx2.insert("end", f"Аддон {G.ADDON_FROM[a]}." + (" Состав взят с вики, на вашем сервере не проверен." if a in ("Ira", "Invidia") else "") + "\n", "note")
+        tx2.configure(state="disabled")
+        self._guide_nb, self._guide_tx = nb, (tx, tx2)
+
+    # ------------------------------------------------------------ история
+    def _save_history(self, sols, used):
+        d = history_dir()
+        if not d:
+            return
+        try:
+            name = time.strftime("%Y-%m-%d_%H%M%S")
+            folder = os.path.join(d, name)
+            os.makedirs(folder, exist_ok=True)
+            for i, img in enumerate(self.result_imgs):
+                img.save(os.path.join(folder, f"variant{i + 1}.png"))
+            meta = {
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "radius": self.radius,
+                "mode": used,
+                "costs": [s.cost for s in sols],
+                "cells": {f"{q},{r}": [v["exists"], v["aspect"]] for (q, r), v in self.cells.items()},
+            }
+            with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False)
+        except Exception:
+            traceback.print_exc()
+
+    def _history_entries(self):
+        d = history_dir()
+        out = []
+        if d and os.path.isdir(d):
+            for n in sorted(os.listdir(d), reverse=True):
+                mp = os.path.join(d, n, "meta.json")
+                if os.path.exists(mp):
+                    try:
+                        meta = json.load(open(mp, encoding="utf-8"))
+                        out.append((n, os.path.join(d, n), meta))
+                    except Exception:
+                        pass
+        return out
+
+    def open_history(self):
+        entries = self._history_entries()
+        win = tk.Toplevel(self)
+        win.title("История шаблонов")
+        win.geometry("760x520")
+        win.minsize(560, 360)
+        left = ttk.Frame(win, padding=6)
+        left.pack(side="left", fill="y")
+        lb = tk.Listbox(left, width=44, height=20, exportselection=False)
+        sb = ttk.Scrollbar(left, orient="vertical", command=lb.yview)
+        lb.configure(yscrollcommand=sb.set)
+        lb.pack(side="left", fill="y")
+        sb.pack(side="left", fill="y")
+        right = ttk.Frame(win, padding=6)
+        right.pack(side="left", fill="both", expand=True)
+        prev = tk.Label(right, bg="#e9dfc4", text="Выберите запись слева" if entries else "История пока пуста")
+        prev.pack(fill="both", expand=True)
+        btns = ttk.Frame(right)
+        btns.pack(fill="x", pady=4)
+        state = {"sel": None, "ph": None}
+
+        def label_of(meta):
+            fx = sum(1 for k, (ex, asp) in meta["cells"].items() if ex and asp)
+            asp = ", ".join(sorted({asp for ex, asp in meta["cells"].values() if ex and asp}))
+            return f"{meta['time'][5:16]} · R{meta['radius']} · {fx} асп. · {len(meta['costs'])} вар. · {asp}"
+
+        for n, path, meta in entries:
+            lb.insert("end", label_of(meta))
+
+        def show(_=None):
+            s = lb.curselection()
+            if not s:
+                return
+            n, path, meta = entries[s[0]]
+            state["sel"] = (n, path, meta)
+            f = os.path.join(path, "variant1.png")
+            if os.path.exists(f):
+                im = Image.open(f)
+                k = min(1.0, (prev.winfo_height() - 4) / im.height, (prev.winfo_width() - 4) / im.width)
+                im = im.resize((max(int(im.width * k), 1), max(int(im.height * k), 1)), Image.LANCZOS)
+                state["ph"] = ImageTk.PhotoImage(im)
+                prev.configure(image=state["ph"], text="")
+
+        def load_results():
+            if not state["sel"]:
+                return
+            n, path, meta = state["sel"]
+            imgs = []
+            for i in range(len(meta["costs"])):
+                f = os.path.join(path, f"variant{i + 1}.png")
+                if os.path.exists(f):
+                    imgs.append(Image.open(f).convert("RGB"))
+            self.result_imgs, self._last = imgs, None      # при смене темы картинки истории остаются
+            self._res_h = 0
+            self._layout_results()
+            self.status.set(f"Показана запись из истории: {meta['time']}.")
+
+        def load_field():
+            if not state["sel"]:
+                return
+            meta = state["sel"][2]
+            cells = {}
+            for k, (ex, asp) in meta["cells"].items():
+                q, r = map(int, k.split(","))
+                cells[(q, r)] = {"exists": ex, "aspect": asp}
+            self.cells, self.radius = cells, meta["radius"]
+            self._after_field_change()
+            self.status.set("Поле из истории загружено в редактор.")
+
+        def delete():
+            if not state["sel"]:
+                return
+            import shutil
+            n, path, meta = state["sel"]
+            if messagebox.askyesno("История", f"Удалить запись {meta['time']}?", parent=win):
+                shutil.rmtree(path, ignore_errors=True)
+                i = lb.curselection()[0]
+                lb.delete(i)
+                entries.pop(i)
+                state["sel"] = None
+                prev.configure(image="", text="Запись удалена")
+
+        def open_folder():
+            d = history_dir()
+            if d:
+                os.startfile(state["sel"][1] if state["sel"] else d)
+
+        ttk.Button(btns, text="Показать в окне", command=load_results).pack(side="left", padx=2)
+        ttk.Button(btns, text="Загрузить поле", command=load_field).pack(side="left", padx=2)
+        ttk.Button(btns, text="Папка", command=open_folder).pack(side="left", padx=2)
+        ttk.Button(btns, text="Удалить", command=delete).pack(side="left", padx=2)
+        lb.bind("<<ListboxSelect>>", show)
+        lb.bind("<Double-1>", lambda e: load_results())
+        if entries:
+            lb.selection_set(0)
+            win.after(150, show)
+
+    def save(self, img, k):
+        p = filedialog.asksaveasfilename(defaultextension=".png", initialfile=f"thaum_variant_{k + 1}.png",
+                                         filetypes=[("PNG", "*.png")])
+        if p:
+            img.save(p)
+            self.status.set("Сохранено: " + p)
+
+    def copy(self, img):
+        try:
+            copy_image_to_clipboard(img)
+            self.status.set("Картинка скопирована в буфер обмена.")
+        except Exception as e:
+            self.status.set("Не удалось скопировать: " + str(e))
+
+
+def selftest(paths, outdir):
+    """Консольная проверка без окна: python app.py --auto img1 img2 ... --out папка"""
+    tpl, dg = R.Templates(), R.Digits()
+    sp = RN.Sprites(tpl)
+    ans = [R.analyze(Image.open(p), tpl, dg) for p in paths]
+    inv = {k: (R.UNKNOWN_COUNT if v is None else v) for k, v in R.merge_inventory(list(reversed(ans))).items()}
+    board = next(a for a in reversed(ans) if any(v["icon"] for v in a.cells.values()))
+    cells = {k for k, v in board.cells.items() if v["exists"]}
+    fixed = {k: v["aspect"] for k, v in board.cells.items() if v["icon"]}
+    sols, mode = S.solve_auto(cells, fixed, inv, same_links=False)
+    os.makedirs(outdir, exist_ok=True)
+    for i, s in enumerate(sols):
+        RN.render(s, cells, sp, sc=1.8, title=f"Вариант {i + 1} · {s.cost} клеток",
+                  subtitle="одинаковые аспекты рядом соединяются" if mode == "same" else None).save(os.path.join(outdir, f"variant{i + 1}.png"))
+    print(mode, len(sols), "решений ->", outdir)
+
+
+if __name__ == "__main__":
+    if "--auto" in sys.argv:
+        a = sys.argv[sys.argv.index("--auto") + 1:]
+        out = "out"
+        if "--out" in a:
+            out = a[a.index("--out") + 1]
+            a = a[:a.index("--out")]
+        selftest(a, out)
+    else:
+        App().mainloop()

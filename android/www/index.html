@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AutoThaum</title>
+<style>
+:root{--panel:#3a2a1b;--text:#f0e1b9;--muted:#c0a878;--brass:#c9a24a;--brassl:#ecd27e;--btn:#6d4c2b;--press:#573b20;--btnt:#f6e8c0;--sel:#c9a24a;--tile:#4a3623;--edge:#7a5c36;--wood:url(wood_dark.png);--head:#ecd27e}
+.light{--panel:#e7d2a2;--text:#2e1b08;--muted:#5a4222;--brass:#a8812a;--brassl:#e2c46e;--btn:#cfa95e;--press:#b58f45;--btnt:#2e1b08;--sel:#ffd966;--tile:#f6ecd0;--edge:#c8ae78;--wood:url(wood_light.png);--head:#5a3d0c}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%}
+body{font:16px/1.4 Georgia,"Noto Serif",serif;color:var(--text);background:var(--panel) var(--wood);-webkit-user-select:none;user-select:none}
+main{max-width:720px;margin:0 auto;padding:8px 10px 32px}
+button{font:inherit;color:var(--btnt);background:var(--btn);border:2px solid var(--brass);border-radius:4px;min-height:46px;padding:6px 12px}
+button:active{background:var(--press)} button:disabled{opacity:.45}
+button:focus-visible{outline:2px solid var(--brassl);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>button{flex:1 1 auto}
+button.main{font-weight:bold;font-size:18px;background:var(--brass);color:#201004;border-color:var(--brassl)}
+#status{background:var(--panel);border:1px solid var(--brass);border-radius:4px;padding:8px 10px;margin:8px 0;min-height:42px}
+.card{background:var(--panel);border:2px solid var(--brass);border-radius:4px;padding:8px;margin:8px 0}
+canvas{display:block;width:100%}
+#board{touch-action:none;border-radius:3px}
+#pal{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));gap:3px;margin-top:6px}
+#pal button{padding:2px;min-height:0;aspect-ratio:1;background:var(--tile);border:1px solid var(--edge);border-radius:3px;font:20px/1 sans-serif;color:var(--text);display:flex;align-items:center;justify-content:center}
+#pal button.on{background:var(--sel);border:2px solid var(--brassl);color:#201004}
+#pal img{width:100%;height:100%;pointer-events:none}
+#tool{color:var(--muted);margin-top:6px;min-height:22px}
+.bar{display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap}
+.bar button{flex:1 1 auto;font-size:14px;padding:4px 8px}.bar button.sq{flex:0 0 46px;font-size:20px}
+h2{font-size:18px;color:var(--head);margin:14px 0 4px}h3{font-size:17px;color:var(--head);margin:16px 0 4px}
+#sheet{position:fixed;inset:0;background:var(--panel);overflow:auto;z-index:5;display:none;padding:0 14px 40px}
+#sheet .top{position:sticky;top:0;background:var(--panel);display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:2px solid var(--brass);z-index:1}
+#sheet .top b{font-size:19px;color:var(--head)}
+#sheet p{margin:6px 0;white-space:pre-line}
+.asp{display:inline-flex;align-items:center;gap:5px;margin-right:8px;vertical-align:middle}.asp img{width:26px;height:26px}.big img{width:38px;height:38px}
+#sheet .note{color:var(--muted)} .tabs{margin-top:10px}.tabs .on{background:var(--brass);color:#201004}
+#crop{position:fixed;inset:0;z-index:6;background:#140d07;display:none;flex-direction:column}
+#crop p{margin:0;padding:10px 14px;color:#f0e1b9}#crop .area{flex:1;min-height:0;position:relative}
+#crop canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}#crop .row{padding:10px}
+#full{position:fixed;inset:0;z-index:7;background:#140d07;overflow:auto;display:none}#full img{width:100%}#full.z img{width:220%;max-width:none}
+</style></head><body>
+<main>
+ <div class="row"><button id="bCam">Камера</button><button id="bPic">Скриншот</button><button id="bMenu">Меню</button></div>
+ <div id="status" role="status">Сфотографируйте стол исследований или выберите скриншот.</div>
+ <div class="card">
+  <canvas id="board"></canvas>
+  <div id="tool"></div>
+  <div id="pal"></div>
+  <div class="bar"><button class="sq" id="bLess" aria-label="Уменьшить поле">−</button><span id="rad">Радиус 3</span><button class="sq" id="bMore" aria-label="Увеличить поле">+</button><button id="bUndo">Отменить</button><button id="bEmpty">Убрать аспекты</button><button id="bNew">Новое поле</button></div>
+ </div>
+ <button class="main" id="bFind" style="width:100%">Найти схемы</button>
+ <div id="res"></div>
+</main>
+<div id="sheet"></div>
+<div id="crop"><p>Поставьте четыре точки на углы пергамента. Точность до миллиметра не нужна.</p><div class="area"><canvas id="cv"></canvas></div><div class="row"><button id="cNo">Отмена</button><button class="main" id="cOk">Распознать</button></div></div>
+<div id="full"></div>
+<input type="file" id="fCam" accept="image/*" capture="environment" hidden><input type="file" id="fPic" accept="image/*" hidden>
+<script src="data.js"></script><script src="guide.js"></script><script src="app.js"></script>
+</body></html>
