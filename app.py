@@ -46,7 +46,21 @@ def settings_path():
     return os.path.join(os.path.dirname(d), "settings.json") if d else None
 
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
+
+
+class _Choice:
+    """Вместо выпадающего списка: current() / current(i) / get(), как у ttk.Combobox."""
+    def __init__(self, values):
+        self.values, self.i = list(values), 0
+
+    def current(self, i=None):
+        if i is None:
+            return self.i
+        self.i = i
+
+    def get(self):
+        return self.values[self.i]
 RELEASES_API = "https://api.github.com/repos/ismn3505/AutoThaum/releases/latest"
 
 
@@ -156,19 +170,35 @@ class App(BaseTk):
     def _build_ui(self):
         self.header = tk.Canvas(self, height=52, highlightthickness=0, bd=0)
         self.header.pack(fill="x")
-        mk = lambda text, cmd: ttk.Button(self.header, text=text, command=cmd)
-        self.go = mk("Найти шаблоны (Enter)", self.find)
+        mk = lambda text, cmd, **kw: ttk.Button(self.header, text=text, command=cmd, **kw)
+        self.go = mk("Найти шаблоны", self.find, style="Accent.TButton")
         self.go.configure(state="disabled")
-        self.mode = ttk.Combobox(self.header, values=MODES, state="readonly", width=22)
-        self.mode.current(0)
-        self.theme_box = ttk.Combobox(self.header, values=list(TH.THEMES), state="readonly", width=9)
-        self.theme_box.set(self.theme_name)
-        self.theme_box.bind("<<ComboboxSelected>>", lambda e: self.set_theme(self.theme_box.get()))
-        # элементы шапки по порядку: ("w", виджет) или ("t", текст)
-        self._hdr = [("w", mk("Открыть скриншоты… (Ctrl+O)", self.open_files)), ("w", mk("Вставить (Ctrl+V)", self.paste)),
-                     ("w", mk("Очистить (Ctrl+L)", self.clear)), ("t", "Правила (Ctrl+P):"), ("w", self.mode), ("w", self.go),
-                     ("w", mk("История (Ctrl+H)", self.open_history)), ("w", mk("Как получить аспекты (F2)", self.open_guide)),
-                     ("w", mk("Справка (F1)", self.open_help)), ("t", "Тема (Ctrl+T):"), ("w", self.theme_box)]
+        self.mode = _Choice(MODES)                       # правила: выбираются в меню
+        self.theme_box = tk.StringVar(value=self.theme_name)
+        self._mode_var = tk.IntVar(value=0)
+        menu_btn = ttk.Menubutton(self.header, text="Меню ▾", style="TMenubutton")
+        self.main_menu = m = tk.Menu(menu_btn, tearoff=0)
+        m.add_command(label="Открыть скриншоты…", accelerator="Ctrl+O", command=self.open_files)
+        m.add_command(label="Вставить скриншот", accelerator="Ctrl+V", command=self.paste)
+        m.add_command(label="Очистить всё", accelerator="Ctrl+L", command=self.clear)
+        m.add_separator()
+        m.add_command(label="История", accelerator="Ctrl+H", command=self.open_history)
+        m.add_command(label="Как получить аспекты", accelerator="F2", command=self.open_guide)
+        m.add_command(label="Справка", accelerator="F1", command=self.open_help)
+        m.add_separator()
+        rules = tk.Menu(m, tearoff=0)
+        for i, name in enumerate(MODES):
+            rules.add_radiobutton(label=name, variable=self._mode_var, value=i, command=lambda i=i: self._set_mode(i))
+        m.add_cascade(label="Правила соединения (Ctrl+P)", menu=rules)
+        themes = tk.Menu(m, tearoff=0)
+        for name in TH.THEMES:
+            themes.add_radiobutton(label=name, variable=self.theme_box, value=name, command=lambda n=name: self.set_theme(n))
+        m.add_cascade(label="Тема (Ctrl+T)", menu=themes)
+        self._menus = [m, rules, themes]
+        menu_btn["menu"] = m
+        # элементы шапки: только самое нужное, остальное в «Меню»
+        self._hdr = [("w", mk("Открыть скриншот…", self.open_files)), ("w", mk("Вставить", self.paste)),
+                     ("w", self.go), ("w", menu_btn)]
         self._hdr_ids = []
         for kind, obj in self._hdr:
             if kind == "w":
@@ -190,29 +220,38 @@ class App(BaseTk):
         ttk.Button(bar, text="−", width=3, command=lambda: self._change_radius(-1)).pack(side="left", padx=(2, 0))
         self.rad_var = tk.StringVar(value="–")
         ttk.Label(bar, textvariable=self.rad_var, width=3, anchor="center").pack(side="left")
-        ttk.Button(bar, text="+", width=3, command=lambda: self._change_radius(1)).pack(side="left", padx=(0, 2))
-        ttk.Label(bar, text="(Ctrl −/+)", style="Muted.TLabel").pack(side="left", padx=(0, 8))
-        ttk.Button(bar, text="Стандартное (Ctrl+N)", command=self._standard).pack(side="left", padx=2)
-        ttk.Button(bar, text="Очистить поле (Ctrl+E)", command=self._clear_aspects).pack(side="left", padx=2)
-        ttk.Button(bar, text="Сбросить к распознанному (Ctrl+R)", command=self._reset_recognized).pack(side="left", padx=2)
-        ttk.Button(bar, text="Отменить (Ctrl+Z)", command=self.undo).pack(side="left", padx=2)
-        bar2 = ttk.Frame(left)
-        bar2.pack(fill="x", padx=4, pady=(4, 0))
-        ttk.Label(bar2, text="Запасы:").pack(side="left")
-        ttk.Button(bar2, text="Количество аспекта… (Ctrl+K)", command=self.edit_count).pack(side="left", padx=2)
-        ttk.Button(bar2, text="Сбросить количества (Ctrl+Shift+K)", command=self.reset_counts).pack(side="left", padx=2)
+        ttk.Button(bar, text="+", width=3, command=lambda: self._change_radius(1)).pack(side="left", padx=(0, 10))
+        ttk.Button(bar, text="↶ Отменить", command=self.undo).pack(side="left", padx=2)
+        fb = ttk.Menubutton(bar, text="Поле ▾")
+        fm = tk.Menu(fb, tearoff=0)
+        fm.add_command(label="Стандартное поле", accelerator="Ctrl+N", command=self._standard)
+        fm.add_command(label="Убрать все аспекты", accelerator="Ctrl+E", command=self._clear_aspects)
+        fm.add_command(label="Вернуть распознанное", accelerator="Ctrl+R", command=self._reset_recognized)
+        fm.add_command(label="Отменить", accelerator="Ctrl+Z", command=self.undo)
+        fm.add_separator()
+        fm.add_command(label="Радиус больше", accelerator="Ctrl++", command=lambda: self._change_radius(1))
+        fm.add_command(label="Радиус меньше", accelerator="Ctrl+−", command=lambda: self._change_radius(-1))
+        fb["menu"] = fm
+        fb.pack(side="left", padx=2)
+        sb = ttk.Menubutton(bar, text="Запасы и аспекты ▾")
+        sm = tk.Menu(sb, tearoff=0)
+        sm.add_command(label="Количество выбранного аспекта…", accelerator="Ctrl+K", command=self.edit_count)
+        sm.add_command(label="Сбросить все количества", accelerator="Ctrl+Shift+K", command=self.reset_counts)
+        sm.add_separator()
         self.only_var = tk.BooleanVar(value=self.only_stock)
-        ttk.Checkbutton(bar2, text="Не ставить аспекты, которых 0 (Ctrl+B)", variable=self.only_var,
-                        command=self._only_changed).pack(side="left", padx=(8, 2))
-        bar3 = ttk.Frame(left)
-        bar3.pack(fill="x", padx=4, pady=(4, 0))
-        ttk.Label(bar3, text="Аспекты аддонов:").pack(side="left")
+        sm.add_checkbutton(label="Не ставить аспекты, которых 0", accelerator="Ctrl+B", variable=self.only_var, command=self._only_changed)
+        sm.add_separator()
         self.group_vars = {}
         for g, names in A.ADDON_GROUPS.items():
             v = tk.BooleanVar(value=not (set(names) & self.locked))
             self.group_vars[g] = v
-            ttk.Checkbutton(bar3, text=f"{g} ({', '.join(names)})", variable=v,
-                            command=lambda g=g: self._group_changed(g)).pack(side="left", padx=(6, 2))
+            sm.add_checkbutton(label=f"Аспекты {g}: {', '.join(names)}", variable=v, command=lambda g=g: self._group_changed(g))
+        sm.add_separator()
+        sm.add_command(label="Правый клик по аспекту в палитре - отметить неоткрытым", state="disabled")
+        sb["menu"] = sm
+        sb.pack(side="left", padx=2)
+        self._menus += [fm, sm]
+        self._color_menus()
         self.board = tk.Canvas(left, width=420, height=300, highlightthickness=0)
         self.board.pack(fill="both", expand=True, padx=4, pady=(4, 0))
         self.hint_var = tk.StringVar(value="Перетащите сюда скриншот стола исследований (можно несколько: страницы списка аспектов)")
@@ -293,8 +332,6 @@ class App(BaseTk):
                 rowh = 0
             off = 0 if kind == "w" else (34 - h) // 2
             self.header.coords(iid, x, y + off)
-            if kind == "t":
-                self.header.itemconfigure(iid, fill=self.pc["brass_light"] if self.theme_name == "Тёмная" else "#2a1706")
             x += w + 8
             rowh = max(rowh, 34 if kind == "t" else h)
         need = y + max(rowh, 30) + 8
@@ -309,6 +346,8 @@ class App(BaseTk):
         self.theme_name = name
         self.pc = TH.palette(name)
         TH.setup_style(self, self.pc)
+        self.theme_box.set(name)
+        self._color_menus()
         self.configure(bg=self.pc["panel"])
         self._make_tile()
         self._apply_canvas_colors()
@@ -382,8 +421,19 @@ class App(BaseTk):
         return "break"
 
     def _toggle_mode(self):
-        self.mode.current(1 - self.mode.current())
+        self._set_mode(1 - self.mode.current())
+
+    def _set_mode(self, i):
+        self.mode.current(i)
+        self._mode_var.set(i)
         self.status.set("Правила: " + self.mode.get())
+
+    def _color_menus(self):
+        """Выпадающие меню в цветах темы; пункт под мышью - тёмный текст на латуни, читается в обеих темах."""
+        for m in getattr(self, "_menus", []):
+            m.configure(bg=self.pc["panel2"], fg=self.pc["text"], activebackground=self.pc["menu_hover"],
+                        activeforeground=self.pc["menu_hover_text"], selectcolor=self.pc["text"],
+                        disabledforeground=self.pc["muted"], bd=1, relief="solid", font=(self.font_family, 10))
 
     def _toggle_theme(self):
         names = list(TH.THEMES)
@@ -440,8 +490,7 @@ class App(BaseTk):
     def _update_choice_buttons(self):
         for i, b in enumerate(getattr(self, "_choice_btns", [])):
             try:
-                hk = f" (Alt+{i + 1})" if i < 4 else ""
-                b.configure(text=("✓ Выбрано, отменить" if self._chosen and self._chosen[0] == i else "Мой выбор") + hk)
+                b.configure(text="✓ Выбрано, отменить" if self._chosen and self._chosen[0] == i else "Мой выбор")
             except tk.TclError:
                 pass
 
@@ -1057,9 +1106,8 @@ class App(BaseTk):
             lab.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-1 * (e.delta // 120), "units"))
             bar = ttk.Frame(fr)
             bar.pack(pady=2)
-            hk = f" (Ctrl+{i + 1})" if i < 4 else ""
-            ttk.Button(bar, text="Сохранить" + (f" (Ctrl+Shift+{i + 1})" if i < 4 else ""), command=lambda im=img, n=i: self.save(im, n)).pack(side="left", padx=2)
-            ttk.Button(bar, text="Копировать" + hk, command=lambda im=img: self.copy(im)).pack(side="left", padx=2)
+            ttk.Button(bar, text="Сохранить", command=lambda im=img, n=i: self.save(im, n)).pack(side="left", padx=2)
+            ttk.Button(bar, text="Копировать", command=lambda im=img: self.copy(im)).pack(side="left", padx=2)
             if self._last and i < len(self._last[0]):       # только для схем текущего поиска, не для истории
                 b = ttk.Button(bar, command=lambda n=i: self.choose_variant(n))
                 b.pack(side="left", padx=2)
@@ -1090,34 +1138,34 @@ class App(BaseTk):
     # ------------------------------------------------------------- справка
     HELP = [
         ("Что делает программа", """Вы даёте скриншот стола исследований Thaumcraft 4, а программа находит готовые схемы: какие аспекты поставить в пустые клетки, чтобы соединить все аспекты, уже стоящие на поле. Результат - маленькие картинки с гексами, иконками и линиями соединений."""),
-        ("Быстрый старт", """1. Перетащите скриншот в окно, либо нажмите «Открыть скриншоты…», либо Ctrl+V (вставить из буфера).
+        ("Быстрый старт", """1. Перетащите скриншот в окно, либо нажмите «Открыть скриншот…», либо «Вставить» (Ctrl+V (вставить из буфера).
 2. Программа распознает поле и покажет его слева в редакторе. Проверьте, что аспекты на нём стоят верно.
 Если какой-то аспект определился неверно, поставьте правильный из палитры.
 3. Нажмите «Найти шаблоны». Справа появятся до четырёх самых коротких схем: в них меньше всего аспектов.
 4. «Сохранить» записывает PNG, «Копировать» кладёт картинку в буфер обмена. Двойной клик по шаблону открывает его во весь размер.
 5. «Мой выбор» - вы решили ставить эту схему: программа вычтет из запасов аспекты, которые в ней надо поставить (по одному за клетку). Повторное нажатие возвращает их, выбор другого варианта отменяет прошлый."""),
         ("Правила соединения", """Соседние клетки соединяются, если один аспект входит в состав другого (например, Lux = Aer + Ignis, поэтому Lux соединяется и с Aer, и с Ignis). Одинаковые аспекты рядом НЕ соединяются.
-Список «Правила» вверху: «Обычные правила» - так работает игра; «Одинаковые рядом соединяются» - только если у вас сервер с изменёнными правилами."""),
+«Меню» → «Правила соединения» (Ctrl+P): «Обычные правила» - так работает игра; «Одинаковые рядом соединяются» - только если у вас сервер с изменёнными правилами."""),
         ("Редактор поля", """• Палитра внизу: ✋ рука, ✕ ластик, ⬡ дыра и иконки аспектов.
 • Аспект из палитры можно перетащить на клетку или выбрать и кликать/вести по клеткам.
 • Аспекты на поле можно переставлять перетаскиванием; клетка с аспектом, перетащенная на другую, меняется с ней местами.
 • Перетащите аспект за пределы поля или нажмите правой кнопкой - он удалится.
 • Если на пергаменте вместо клетки пустое место, программа сама отмечает его дырой (бледная клетка).
 • ⬡ «Дыра» убирает клетку совсем (цепочка через неё не пройдёт); клик по дыре возвращает клетку.
-• Радиус − / + меняет размер поля. «Стандартное» - радиус 3, «Очистить поле» - убрать все аспекты, «Сбросить к распознанному» - вернуть то, что прочитано со скриншота.
+• Радиус − / + меняет размер поля. «↶ Отменить» (Ctrl+Z) отменяет последнюю правку. В меню «Поле»: «Стандартное поле», «Убрать все аспекты», «Вернуть распознанное».
 • Esc - снова выбрать «руку».
 Подсказка к инструменту показывается над палитрой при наведении."""),
         ("Если решения нет", """Внизу окна (в строке состояния) программа пишет причину: какая пара аспектов не соединяется, какой аспект замурован дырами, или что все цепочки вместе не помещаются (тогда увеличьте радиус или уберите дыры)."""),
         ("Количество аспектов", """Программа читает количество со списка аспектов на скриншоте и пишет его в углу плитки в палитре ("?" - число не прочиталось). Двойной клик по плитке - ввести количество вручную; пусто - неизвестно.
 Количество не делает схемы длиннее: программа всегда ищет самые короткие. Но если коротких схем несколько, первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником.
-Количества запоминаются между запусками. Свежий скриншот списка обновляет их. Ctrl+K или кнопка «Количество аспекта…» задаёт число для аспекта, выбранного в палитре. «Сбросить количества» забывает все числа.
+Количества запоминаются между запусками. Свежий скриншот списка обновляет их. Ctrl+K или «Запасы и аспекты» → «Количество выбранного аспекта…» задаёт число для аспекта, выбранного в палитре. «Сбросить количества» забывает все числа.
 Кнопка «Мой выбор» под шаблоном вычитает из запасов аспекты, которые надо поставить по этой схеме. Нажмите её ещё раз, если передумали: аспекты вернутся.
-Галочка «Не ставить аспекты, которых 0» (Ctrl+B) запрещает ставить в схемы аспекты, которых у вас нет совсем. Схемы при этом могут стать длиннее."""),
+Пункт «Не ставить аспекты, которых 0» в меню «Запасы и аспекты» (Ctrl+B) запрещает ставить в схемы аспекты, которых у вас нет совсем. Схемы при этом могут стать длиннее."""),
         ("Неоткрытые аспекты и аддоны", """Правый клик по аспекту в палитре отмечает его неоткрытым: он затемняется и перечёркивается, и программа не ставит его в схемы (на поле он остаётся). Правый клик ещё раз возвращает его.
-Строка «Аспекты аддонов» включает аспекты GregTech (Electrum, Magneto, Nebrisum, Radio, Strontio) и новые аспекты Forbidden Magic (Luxuria, Desidia, Superbia). Forbidden Magic включён по умолчанию, GregTech выключен: включите его, если он есть в вашей сборке.
+В меню «Запасы и аспекты» галочки включают аспекты GregTech (Electrum, Magneto, Nebrisum, Radio, Strontio) и новые аспекты Forbidden Magic (Luxuria, Desidia, Superbia). Forbidden Magic включён по умолчанию, GregTech выключен: включите его, если он есть в вашей сборке.
 Если аспект попался на скриншоте, программа сама считает его открытым."""),
         ("Обновления", """При запуске программа смотрит на GitHub, вышла ли новая версия, и предлагает открыть страницу загрузки. «Нет» - больше не напоминать об этой версии. Без интернета программа просто работает дальше."""),
-        ("Горячие клавиши", """Сочетания работают в любой раскладке и подписаны на кнопках.
+        ("Горячие клавиши", """Сочетания работают в любой раскладке и подписаны в меню.
 • Ctrl+O - открыть скриншоты, Ctrl+V - вставить скриншот, Ctrl+L - очистить всё.
 • Enter или F5 - найти шаблоны, Ctrl+P - переключить правила, Ctrl+T - тема.
 • Ctrl+H - история, F2 - как получить аспекты, F1 - справка.
@@ -1128,9 +1176,9 @@ class App(BaseTk):
 • Правый клик по аспекту в палитре - неоткрытый / открытый.
 • Esc - снова «рука»; в отдельных окнах Esc закрывает окно.
 • Окно варианта: Ctrl+S сохранить, Ctrl+C копировать. История: Enter показать, Ctrl+F загрузить поле, Ctrl+O папка, Del удалить. Гайд: Ctrl+Tab - другая вкладка."""),
-        ("Как получить аспекты", """Кнопка «Как получить аспекты» (F2) открывает пошаговый гайд для Minecraft с Thaumcraft 4. В нём две вкладки: «Таумометр» - что и в каком порядке сканировать, и «Соединение» - как получить каждый аспект на столе исследований."""),
-        ("История", """Каждый найденный набор сохраняется. Кнопка «История»: просмотр записей, «Показать в окне» - вернуть схемы справа, «Загрузить поле» - вернуть поле в редактор, «Папка» - открыть файлы, «Удалить». Файлы лежат в папке history рядом с программой (или в %APPDATA%\\AutoThaum)."""),
-        ("Темы и иконки", """«Тема» вверху переключает тёмную и светлую темы; выбор запоминается. Тёмные и серые иконки аспектов подсвечены сиянием, чтобы их было видно на любом фоне.
+        ("Как получить аспекты", """«Меню» → «Как получить аспекты» (F2) открывает пошаговый гайд для Minecraft с Thaumcraft 4. В нём две вкладки: «Таумометр» - что и в каком порядке сканировать, и «Соединение» - как получить каждый аспект на столе исследований."""),
+        ("История", """Каждый найденный набор сохраняется. «Меню» → «История» (Ctrl+H): просмотр записей, «Показать в окне» - вернуть схемы справа, «Загрузить поле» - вернуть поле в редактор, «Папка» - открыть файлы, «Удалить». Файлы лежат в папке history рядом с программой (или в %APPDATA%\\AutoThaum)."""),
+        ("Темы и иконки", """«Меню» → «Тема» (Ctrl+T) переключает тёмную и светлую темы; выбор запоминается. Тёмные и серые иконки аспектов подсвечены сиянием, чтобы их было видно на любом фоне.
 Для своей иконки окна положите icon.png рядом с программой. Если на сервере у аспекта другой состав, создайте aspects_custom.json рядом с программой: {"Invidia": ["Sensus", "Fames"]}."""),
         ("Советы", """• Если скриншотов несколько (разные страницы списка аспектов), загрузите их все сразу.
 • Подписи аспектов на картинках - полные названия; число в легенде показывает, сколько раз аспект используется.
@@ -1316,7 +1364,9 @@ class App(BaseTk):
         win.minsize(560, 360)
         left = ttk.Frame(win, padding=6)
         left.pack(side="left", fill="y")
-        lb = tk.Listbox(left, width=44, height=20, exportselection=False)
+        lb = tk.Listbox(left, width=44, height=20, exportselection=False, bg=self.pc["field"], fg=self.pc["text"],
+                        selectbackground=self.pc["menu_hover"], selectforeground=self.pc["menu_hover_text"],
+                        highlightthickness=1, highlightcolor=self.pc["brass"], highlightbackground=self.pc["brass"], bd=0)
         sb = ttk.Scrollbar(left, orient="vertical", command=lb.yview)
         lb.configure(yscrollcommand=sb.set)
         lb.pack(side="left", fill="y")

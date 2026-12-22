@@ -11,7 +11,7 @@ wk.onerror = function (e) { Object.keys(calls).forEach(function (k) { calls[k][1
 function ask(op, m) { return new Promise(function (ok, no) { m.op = op; m.id = ++callId; calls[m.id] = [ok, no]; wk.postMessage(m); }); }
 
 // ---------------------------------------------------------------- состояние
-var APP_VERSION = "1.4.1";
+var APP_VERSION = "1.4.2";
 var locked = store("locked") || DATA.defaultLocked.slice(), onlyStock = !!store("onlyStock");   // неоткрытые; «без нулевых»
 var S = { R: 3, cells: {} }, stock = store("stock") || {}, undo = [], tool = "hand", drag = null, busy = false, theme = store("theme") || "dark", results = null, pics = {};
 function hexCells(R) { var o = []; for (var q = -R; q <= R; q++) for (var r = Math.max(-R, -q - R); r <= Math.min(R, -q + R); r++) o.push(q + "," + r); return o; }
@@ -162,8 +162,8 @@ function pick(n) {
 $("bUndo").onclick = function () { if (undo.length) { S = JSON.parse(undo.pop()); refresh(); } };
 $("bLess").onclick = function () { if (S.R > 1) change(function () { S.R--; S.cells = blank(S.R, S.cells); }); };
 $("bMore").onclick = function () { if (S.R < 6) change(function () { S.R++; S.cells = blank(S.R, S.cells); }); };
-$("bEmpty").onclick = function () { change(function () { Object.keys(S.cells).forEach(function (k) { S.cells[k] = { exists: S.cells[k].exists, aspect: null }; }); }); };
-$("bNew").onclick = function () { change(function () { S = { R: 3, cells: blank(3) }; }); results = null; showResults(); status("Пустое поле. Выберите аспект в палитре и расставьте по клеткам."); };
+function emptyField() { change(function () { Object.keys(S.cells).forEach(function (k) { S.cells[k] = { exists: S.cells[k].exists, aspect: null }; }); }); };
+function newField() { change(function () { S = { R: 3, cells: blank(3) }; }); results = null; showResults(); status("Пустое поле. Выберите аспект в палитре и расставьте по клеткам."); };
 
 // ---------------------------------------------------------------- снимки
 function loadImage(blob, max) {
@@ -335,6 +335,14 @@ function remember(r) {
   store("history", h.slice(0, 40));
 }
 function closeSheet() { $("sheet").style.display = "none"; }
+$("bField").onclick = function () {
+  var s = sheet("Поле"), add = function (t, note, f) {
+    var b = el("button", t); b.style.cssText = "display:block;width:100%;margin-top:12px"; b.onclick = function () { f(); closeSheet(); };
+    s.appendChild(b); s.appendChild(el("p", note, "note"));
+  };
+  add("Убрать все аспекты", "Клетки и дыры останутся, аспекты исчезнут.", emptyField);
+  add("Новое поле", "Пустое поле радиуса 3, как в начале.", newField);
+};
 function sheet(title) {
   var s = $("sheet"), t = el("div", null, "top"), b = el("button", "Закрыть");
   s.textContent = ""; b.onclick = closeSheet;
@@ -450,7 +458,7 @@ function showHelp() {
   [["Быстрый старт", "1. Нажмите «Камера» и снимите экран со столом исследований или выберите готовый скриншот.\n2. На фото проверьте четыре точки: они должны стоять на углах пергамента.\n3. Сверьте поле с игрой. Ошибку исправьте в редакторе.\n4. Нажмите «Найти схемы». Появятся до четырёх самых коротких."],
    ["Как снимать", "Держите телефон прямо напротив экрана. Пергамент должен занимать большую часть кадра, без бликов и смаза. Если по экрану идут полосы, отойдите чуть дальше."],
    ["Скриншот с компьютера", "Отправьте его себе в мессенджер, откройте на телефоне и нажмите «Поделиться», затем AutoThaum. Скриншот распознаётся точнее фото."],
-   ["Редактор", "Выберите аспект и нажмите на клетку. Рука переставляет аспекты, ластик убирает, «дыра» убирает или возвращает клетку. «Отменить» возвращает предыдущий шаг."],
+   ["Редактор", "Выберите аспект и нажмите на клетку. Рука переставляет аспекты, ластик убирает, «дыра» убирает или возвращает клетку. «↶ Назад» возвращает предыдущий шаг. «Поле…»: убрать все аспекты или начать новое поле."],
    ["Что проверить на поле", "Аспекты и дыры. Если что-то определилось неверно, особенно на фото, поставьте правильный аспект из палитры."],
    ["Запасы аспектов", "Программа читает количество со списка аспектов на скриншоте (не с фото камеры) и запоминает его; скриншоты разных страниц списка дополняют друг друга. Меню → «Запасы аспектов»: здесь можно поправить или вписать число вручную. Количество не делает схемы длиннее, но среди самых коротких первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником. Число видно в углу плитки в палитре. Кнопка «Мой выбор» под схемой вычитает из запасов аспекты, которые надо поставить по ней; повторное нажатие возвращает их."],
    ["Аддоны и неоткрытые аспекты", "Меню → «Аспекты аддонов и неоткрытые»: включите аспекты GregTech или Forbidden Magic, если они есть в вашей сборке, и снимите галочки с аспектов, которые вы ещё не открыли. Там же можно запретить ставить аспекты, которых у вас 0. Выключенные аспекты в палитре затемнены."],

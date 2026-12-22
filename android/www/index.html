@@ -28,7 +28,7 @@ canvas{display:block;width:100%}
 .stock input{width:54px;font:16px sans-serif;padding:6px;border:1px solid var(--brass);border-radius:4px;background:var(--tile);color:var(--text);-webkit-user-select:text;user-select:text}
 #tool{color:var(--muted);margin-top:6px;min-height:22px}
 .bar{display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap}
-.bar button{flex:1 1 auto;font-size:14px;padding:4px 8px}.bar button.sq{flex:0 0 46px;font-size:20px}
+.bar button{flex:1 1 0;min-width:0;font-size:14px;padding:4px 6px;white-space:nowrap}.bar button.sq{flex:0 0 46px;font-size:20px}
 h2{font-size:18px;color:var(--head);margin:14px 0 4px}h3{font-size:17px;color:var(--head);margin:16px 0 4px}
 #sheet{position:fixed;inset:0;background:var(--panel);overflow:auto;z-index:5;display:none;padding:0 14px 40px}
 #sheet .top{position:sticky;top:0;background:var(--panel);display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:2px solid var(--brass);z-index:1}
@@ -48,7 +48,7 @@ h2{font-size:18px;color:var(--head);margin:14px 0 4px}h3{font-size:17px;color:va
   <canvas id="board"></canvas>
   <div id="tool"></div>
   <div id="pal"></div>
-  <div class="bar"><button class="sq" id="bLess" aria-label="Уменьшить поле">−</button><span id="rad">Радиус 3</span><button class="sq" id="bMore" aria-label="Увеличить поле">+</button><button id="bUndo">Отменить</button><button id="bEmpty">Убрать аспекты</button><button id="bNew">Новое поле</button></div>
+  <div class="bar"><button class="sq" id="bLess" aria-label="Уменьшить поле">−</button><span id="rad">Радиус 3</span><button class="sq" id="bMore" aria-label="Увеличить поле">+</button><button id="bUndo" aria-label="Отменить">↶ Назад</button><button id="bField">Поле…</button></div>
  </div>
  <button class="main" id="bFind" style="width:100%">Найти схемы</button>
  <div id="res"></div>
