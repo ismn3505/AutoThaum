@@ -11,8 +11,8 @@ wk.onerror = function (e) { Object.keys(calls).forEach(function (k) { calls[k][1
 function ask(op, m) { return new Promise(function (ok, no) { m.op = op; m.id = ++callId; calls[m.id] = [ok, no]; wk.postMessage(m); }); }
 
 // ---------------------------------------------------------------- состояние
-var APP_VERSION = "1.4";
-var locked = store("locked") || DATA.newAddon.slice(), onlyStock = !!store("onlyStock");   // неоткрытые; «без нулевых»
+var APP_VERSION = "1.4.1";
+var locked = store("locked") || DATA.defaultLocked.slice(), onlyStock = !!store("onlyStock");   // неоткрытые; «без нулевых»
 var S = { R: 3, cells: {} }, stock = store("stock") || {}, undo = [], tool = "hand", drag = null, busy = false, theme = store("theme") || "dark", results = null, pics = {};
 function hexCells(R) { var o = []; for (var q = -R; q <= R; q++) for (var r = Math.max(-R, -q - R); r <= Math.min(R, -q + R); r++) o.push(q + "," + r); return o; }
 function blank(R, keep) { var c = {}; hexCells(R).forEach(function (k) { c[k] = keep && keep[k] ? keep[k] : { exists: true, aspect: null }; }); return c; }
@@ -354,7 +354,7 @@ function showLocks() {
     l.appendChild(c); l.appendChild(el("span", txt)); s.appendChild(l); return c;
   };
   var save = function () { store("locked", locked); buildPalette(); };
-  s.appendChild(el("p", "Выключенные аспекты программа не ставит в схемы. Новые аспекты аддонов выключены, пока вы их не включите или пока они не попадутся на скриншоте."));
+  s.appendChild(el("p", "Выключенные аспекты программа не ставит в схемы. Аспекты GregTech выключены, пока вы их не включите или пока они не попадутся на скриншоте."));
   Object.keys(DATA.addonGroups).forEach(function (g) {
     var names = DATA.addonGroups[g];
     chk("Аспекты " + g + ": " + names.join(", "), !names.some(function (a) { return locked.indexOf(a) >= 0; }), function (on) {

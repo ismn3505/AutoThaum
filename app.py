@@ -46,7 +46,7 @@ def settings_path():
     return os.path.join(os.path.dirname(d), "settings.json") if d else None
 
 
-APP_VERSION = "1.4"
+APP_VERSION = "1.4.1"
 RELEASES_API = "https://api.github.com/repos/ismn3505/AutoThaum/releases/latest"
 
 
@@ -126,7 +126,7 @@ class App(BaseTk):
         self.inv = {a: (None if v is None else int(v)) for a, v in self.settings.get("stock", {}).items() if a in A.ALL}
         self._edited = set(self.settings.get("stock_edited", []))
         # неоткрытые аспекты: в схемы не ставятся; новые аспекты аддонов по умолчанию считаются неоткрытыми
-        self.locked = set(self.settings.get("locked", sorted(A.NEW_ADDON))) & set(A.ALL)
+        self.locked = set(self.settings.get("locked", sorted(A.DEFAULT_LOCKED))) & set(A.ALL)
         self.only_stock = bool(self.settings.get("only_stock", False))
         self._undo, self._snap, self._in_stroke, self._stroke_pushed = [], (0, {}), False, False
         self.theme_name = self.settings.get("theme", TH.DEFAULT_THEME)
@@ -1114,7 +1114,7 @@ class App(BaseTk):
 Кнопка «Мой выбор» под шаблоном вычитает из запасов аспекты, которые надо поставить по этой схеме. Нажмите её ещё раз, если передумали: аспекты вернутся.
 Галочка «Не ставить аспекты, которых 0» (Ctrl+B) запрещает ставить в схемы аспекты, которых у вас нет совсем. Схемы при этом могут стать длиннее."""),
         ("Неоткрытые аспекты и аддоны", """Правый клик по аспекту в палитре отмечает его неоткрытым: он затемняется и перечёркивается, и программа не ставит его в схемы (на поле он остаётся). Правый клик ещё раз возвращает его.
-Строка «Аспекты аддонов» включает аспекты GregTech (Electrum, Magneto, Nebrisum, Radio, Strontio) и новые аспекты Forbidden Magic (Luxuria, Desidia, Superbia). По умолчанию они выключены: включите их, если они есть в вашей сборке.
+Строка «Аспекты аддонов» включает аспекты GregTech (Electrum, Magneto, Nebrisum, Radio, Strontio) и новые аспекты Forbidden Magic (Luxuria, Desidia, Superbia). Forbidden Magic включён по умолчанию, GregTech выключен: включите его, если он есть в вашей сборке.
 Если аспект попался на скриншоте, программа сама считает его открытым."""),
         ("Обновления", """При запуске программа смотрит на GitHub, вышла ли новая версия, и предлагает открыть страницу загрузки. «Нет» - больше не напоминать об этой версии. Без интернета программа просто работает дальше."""),
         ("Горячие клавиши", """Сочетания работают в любой раскладке и подписаны на кнопках.

@@ -22,7 +22,7 @@ for m in cl.m:
 b64 = lambda a: base64.b64encode(a.tobytes()).decode()
 data = dict(names=cl.names, maskId=mid, size=R.BW, tpl=b64(rgba), masks=b64(np.stack(masks).astype(np.uint8)),
             primals=A.PRIMALS, recipes={k: list(v) for k, v in A.RECIPES.items() if v}, all=A.ALL, locked=sorted(A.LOCKED),
-            addonGroups=A.ADDON_GROUPS, newAddon=sorted(A.NEW_ADDON))
+            addonGroups=A.ADDON_GROUPS, newAddon=sorted(A.NEW_ADDON), defaultLocked=sorted(A.DEFAULT_LOCKED))
 # список аспектов на столе: эталоны ячеек (30x30 RGB), их яркость и признак «тусклый», образцы цифр
 _sl = [k for k, ok in enumerate(tpl.is_slot) if ok]
 data.update(slotNames=[tpl.names[k] for k in _sl], slotTpl=b64(np.stack([tpl.imgs[k] for k in _sl]).round().astype(np.uint8)),

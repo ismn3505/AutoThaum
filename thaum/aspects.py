@@ -35,6 +35,8 @@ RECIPES = {
 ADDON_GROUPS = {"GregTech": ["Electrum", "Magneto", "Nebrisum", "Radio", "Strontio"],
                 "Forbidden Magic": ["Luxuria", "Desidia", "Superbia"]}
 NEW_ADDON = {a for g in ADDON_GROUPS.values() for a in g}
+# выключены по умолчанию: GregTech (в сборке GribLand его нет; Forbidden Magic и Magic Bees есть)
+DEFAULT_LOCKED = set(ADDON_GROUPS["GregTech"])
 
 # аспекты, которые игрок ещё не открыл: в схемы не ставятся
 LOCKED = set()
