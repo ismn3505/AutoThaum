@@ -25,7 +25,16 @@ RECIPES = {
     "Ira": ("Telum", "Ignis"),        # Forbidden Magic; состав с вики и из TC Research Helper
     "Invidia": ("Sensus", "Fames"),   # оттуда же
     "Gula": ("Fames", "Vacuos"),      # Forbidden Magic, оттуда же
+    # остальные аспекты аддонов (составы из TC Research Helper); пока игрок их не видел, в схемы не ставятся
+    "Luxuria": ("Corpus", "Fames"), "Desidia": ("Vinculum", "Spiritus"), "Superbia": ("Volatus", "Vacuos"),   # Forbidden Magic
+    "Electrum": ("Potentia", "Machina"), "Magneto": ("Metallum", "Iter"), "Nebrisum": ("Perfodio", "Lucrum"),  # GregTech
+    "Radio": ("Lux", "Potentia"), "Strontio": ("Perditio", "Cognitio"),
 }
+
+# новые аспекты аддонов: по умолчанию считаются неоткрытыми (их может не быть в сборке)
+ADDON_GROUPS = {"GregTech": ["Electrum", "Magneto", "Nebrisum", "Radio", "Strontio"],
+                "Forbidden Magic": ["Luxuria", "Desidia", "Superbia"]}
+NEW_ADDON = {a for g in ADDON_GROUPS.values() for a in g}
 
 # аспекты, которые игрок ещё не открыл: в схемы не ставятся
 LOCKED = set()

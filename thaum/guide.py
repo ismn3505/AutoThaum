@@ -14,12 +14,19 @@ MEANING = {
     "Arbor": "дерево", "Auram": "аура", "Vitium": "порча", "Alienis": "потустороннее", "Sensus": "чувства",
     "Cognitio": "разум", "Humanus": "человек", "Instrumentum": "инструмент", "Telum": "оружие", "Tutamen": "броня",
     "Fabrico": "ремесло", "Machina": "механизм", "Pannus": "ткань", "Perfodio": "копание", "Lucrum": "богатство",
-    "Messis": "урожай", "Meto": "жатва", "Infernus": "ад", "Tempus": "время", "Ira": "гнев", "Invidia": "зависть", "Gula": "обжорство",
+    "Messis": "урожай", "Meto": "жатва", "Infernus": "ад", "Tempus": "время", "Ira": "гнев", "Invidia": "зависть", "Gula": "обжорство", "Luxuria": "похоть", "Desidia": "лень", "Superbia": "гордыня",
+    "Electrum": "электричество", "Magneto": "магнетизм", "Nebrisum": "читерство", "Radio": "радиация", "Strontio": "глупость",
 }
 
-ADDON = ["Infernus", "Tempus", "Ira", "Invidia", "Gula"]          # не из самого Thaumcraft, а из аддонов сервера
-ADDON_RECIPES = {"Infernus": ("Ignis", "Praecantatio"), "Tempus": ("Vacuos", "Ordo"), "Ira": ("Telum", "Ignis"), "Invidia": ("Sensus", "Fames"), "Gula": ("Fames", "Vacuos")}
-ADDON_FROM = {"Infernus": "Forbidden Magic", "Tempus": "Magic Bees", "Ira": "Forbidden Magic", "Invidia": "Forbidden Magic", "Gula": "Forbidden Magic"}
+ADDON = ["Infernus", "Tempus", "Ira", "Invidia", "Gula", "Luxuria", "Desidia", "Superbia",
+         "Electrum", "Magneto", "Nebrisum", "Radio", "Strontio"]          # не из самого Thaumcraft, а из аддонов сервера
+ADDON_RECIPES = {"Infernus": ("Ignis", "Praecantatio"), "Tempus": ("Vacuos", "Ordo"), "Ira": ("Telum", "Ignis"), "Invidia": ("Sensus", "Fames"), "Gula": ("Fames", "Vacuos"),
+                 "Luxuria": ("Corpus", "Fames"), "Desidia": ("Vinculum", "Spiritus"), "Superbia": ("Volatus", "Vacuos"),
+                 "Electrum": ("Potentia", "Machina"), "Magneto": ("Metallum", "Iter"), "Nebrisum": ("Perfodio", "Lucrum"),
+                 "Radio": ("Lux", "Potentia"), "Strontio": ("Perditio", "Cognitio")}
+ADDON_FROM = {"Infernus": "Forbidden Magic", "Tempus": "Magic Bees", "Ira": "Forbidden Magic", "Invidia": "Forbidden Magic", "Gula": "Forbidden Magic",
+              "Luxuria": "Forbidden Magic", "Desidia": "Forbidden Magic", "Superbia": "Forbidden Magic",
+              "Electrum": "GregTech", "Magneto": "GregTech", "Nebrisum": "GregTech", "Radio": "GregTech", "Strontio": "GregTech"}
 
 PREPARE = [
     "Сделайте жезл: палка и два железных наконечника (наконечник - 5 железных самородков буквой П, самородки получаются из слитка).",

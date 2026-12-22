@@ -156,6 +156,15 @@ public class MainActivity extends Activity {
             }
         }
 
+        @JavascriptInterface public void openReleases() {       // страница новой версии на GitHub - во внешнем браузере
+            runOnUiThread(new Runnable() { @Override public void run() {
+                try {
+                    startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse("https://github.com/ismn3505/AutoThaum/releases/latest")));
+                } catch (Exception e) { say("Не удалось открыть браузер."); }
+            } });
+        }
+
         @JavascriptInterface public void share(String b64) {
             try {
                 sharePng(Base64.decode(b64, Base64.DEFAULT));

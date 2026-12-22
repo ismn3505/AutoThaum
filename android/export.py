@@ -21,7 +21,13 @@ for m in cl.m:
         masks.append(m)
 b64 = lambda a: base64.b64encode(a.tobytes()).decode()
 data = dict(names=cl.names, maskId=mid, size=R.BW, tpl=b64(rgba), masks=b64(np.stack(masks).astype(np.uint8)),
-            primals=A.PRIMALS, recipes={k: list(v) for k, v in A.RECIPES.items() if v}, all=A.ALL, locked=sorted(A.LOCKED))
+            primals=A.PRIMALS, recipes={k: list(v) for k, v in A.RECIPES.items() if v}, all=A.ALL, locked=sorted(A.LOCKED),
+            addonGroups=A.ADDON_GROUPS, newAddon=sorted(A.NEW_ADDON))
+# список аспектов на столе: эталоны ячеек (30x30 RGB), их яркость и признак «тусклый», образцы цифр
+_sl = [k for k, ok in enumerate(tpl.is_slot) if ok]
+data.update(slotNames=[tpl.names[k] for k in _sl], slotTpl=b64(np.stack([tpl.imgs[k] for k in _sl]).round().astype(np.uint8)),
+            slotBright=[float(tpl.bright[k]) for k in _sl], slotDim=[bool(tpl.dim[k]) for k in _sl],
+            digits=R.Digits().t)
 open(os.path.join(W, "data.js"), "w", encoding="utf-8").write("var DATA=" + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";\nif(typeof module!=='undefined')module.exports=DATA;\n")
 guide = dict(meaning=G.MEANING, addon=G.ADDON, addonFrom=G.ADDON_FROM, prepare=G.PREPARE, scan=G.SCAN, order=G.combine_order(),
              recipes={a: list(G.recipe(a)) for a in G.combine_order()})

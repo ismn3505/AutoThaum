@@ -11,6 +11,8 @@ wk.onerror = function (e) { Object.keys(calls).forEach(function (k) { calls[k][1
 function ask(op, m) { return new Promise(function (ok, no) { m.op = op; m.id = ++callId; calls[m.id] = [ok, no]; wk.postMessage(m); }); }
 
 // ---------------------------------------------------------------- состояние
+var APP_VERSION = "1.4";
+var locked = store("locked") || DATA.newAddon.slice(), onlyStock = !!store("onlyStock");   // неоткрытые; «без нулевых»
 var S = { R: 3, cells: {} }, stock = store("stock") || {}, undo = [], tool = "hand", drag = null, busy = false, theme = store("theme") || "dark", results = null, pics = {};
 function hexCells(R) { var o = []; for (var q = -R; q <= R; q++) for (var r = Math.max(-R, -q - R); r <= Math.min(R, -q + R); r++) o.push(q + "," + r); return o; }
 function blank(R, keep) { var c = {}; hexCells(R).forEach(function (k) { c[k] = keep && keep[k] ? keep[k] : { exists: true, aspect: null }; }); return c; }
@@ -144,6 +146,7 @@ function buildPalette() {
     if (TOOLS[n]) b.textContent = TOOLS[n][0];
     else {
       var i = el("img"); i.alt = ""; i.src = "icons/" + theme + "/" + n + ".png"; b.appendChild(i);
+      if (locked.indexOf(n) >= 0) b.classList.add("lk");          // неоткрытый: затемнён
       if (stock[n] !== undefined) { b.appendChild(el("span", stock[n] === null ? "?" : stock[n] < 1000 ? String(stock[n]) : Math.floor(stock[n] / 1000) + "k", "cnt" + (stock[n] ? "" : " zero"))); b.setAttribute("aria-label", n + ", в запасе " + stock[n]); }
     }
     b.onclick = function () { pick(n); };
@@ -184,8 +187,16 @@ function accept(r) {
     S = { R: r.radius, cells: blank(r.radius) };
     ks.forEach(function (k) { S.cells[k] = { exists: r.cells[k].exists, aspect: r.cells[k].aspect }; });
   });
+  var inv = r.inventory || [], got = 0;           // список аспектов со скриншота: свежие числа важнее старых
+  inv.forEach(function (it) {
+    if (it.count === null && stock[it.name] != null) return;       // число не прочиталось: оставляем известное
+    stock[it.name] = it.count; if (it.count !== null) got++;
+  });
+  if (inv.length) { store("stock", stock); buildPalette(); }
+  var seen = ks.map(function (k) { return r.cells[k].aspect; }).concat(inv.map(function (it) { return it.name; })), opened = locked.filter(function (a) { return seen.indexOf(a) >= 0; });
+  if (opened.length) { locked = locked.filter(function (a) { return opened.indexOf(a) < 0; }); store("locked", locked); buildPalette(); }
   results = null; showResults(); pick("hand");
-  status("Аспектов: " + n + ", дыр: " + h + ". Сверьте поле с игрой и нажмите «Найти схемы».");
+  status("Аспектов: " + n + ", дыр: " + h + ". Сверьте поле с игрой и нажмите «Найти схемы»." + (inv.length ? " Запасы со списка: прочитано " + got + " из " + inv.length + " чисел." : "") + (opened.length ? " Теперь считаются открытыми: " + opened.join(", ") + "." : ""));
   return true;
 }
 function setBusy(b) { busy = b; $("bCam").disabled = $("bPic").disabled = b; refresh(); }
@@ -261,11 +272,12 @@ $("bFind").onclick = function () {
   if (busy) return;
   var was = snap(), st = JSON.parse(was), cells = Object.keys(st.cells).filter(function (k) { return st.cells[k].exists; }).sort();
   setBusy(true); status("Ищу кратчайшие схемы…");
-  ask("find", { cells: cells, fixed: fixedOf(st), same: false, stock: stock }).then(function (r) {
+  var avoid = locked.concat(onlyStock ? Object.keys(stock).filter(function (a) { return stock[a] === 0; }) : []);
+  ask("find", { cells: cells, fixed: fixedOf(st), same: false, stock: stock, avoid: avoid }).then(function (r) {
     if (snap() !== was) return status("Поле изменилось во время поиска. Нажмите «Найти схемы» ещё раз.");
     results = r.sols.length ? { st: st, sols: r.sols, fresh: true, chosen: null } : null;
     showResults();
-    if (!results) return status(r.why);
+    if (!results) return status(r.why + (avoid.length ? " Не использовались: " + avoid.slice(0, 12).join(", ") + (avoid.length > 12 ? "…" : "") + " (неоткрытые" + (onlyStock ? " или их 0" : "") + "). Возможно, без них схемы нет." : ""));
     status("Кратчайших схем: " + r.sols.length + ", добавить аспектов: " + r.sols[0].cost + "." + (r.proven ? " Короче не бывает." : " Возможно, есть и короче: поле слишком сложное для полной проверки.") + (Object.keys(stock).some(function (a) { return stock[a]; }) ? " Первыми идут схемы, где больше аспектов из ваших запасов." : ""));
     remember(results);
     $("res").scrollIntoView({ behavior: "smooth" });
@@ -336,13 +348,42 @@ function asp(a, big) {
   s.appendChild(i); s.appendChild(el("span", a + (big ? " (" + GUIDE.meaning[a] + ")" : "")));
   return s;
 }
+function showLocks() {
+  var s = sheet("Какие аспекты ставить"), chk = function (txt, on, f) {
+    var l = el("label", null, "opt"), c = el("input"); c.type = "checkbox"; c.checked = on; c.onchange = function () { f(c.checked); };
+    l.appendChild(c); l.appendChild(el("span", txt)); s.appendChild(l); return c;
+  };
+  var save = function () { store("locked", locked); buildPalette(); };
+  s.appendChild(el("p", "Выключенные аспекты программа не ставит в схемы. Новые аспекты аддонов выключены, пока вы их не включите или пока они не попадутся на скриншоте."));
+  Object.keys(DATA.addonGroups).forEach(function (g) {
+    var names = DATA.addonGroups[g];
+    chk("Аспекты " + g + ": " + names.join(", "), !names.some(function (a) { return locked.indexOf(a) >= 0; }), function (on) {
+      locked = locked.filter(function (a) { return names.indexOf(a) < 0; }); if (!on) locked = locked.concat(names);
+      save(); showLocks(); status("Аспекты " + g + (on ? " включены." : " выключены."));
+    });
+  });
+  chk("Не ставить аспекты, которых у вас 0 (схемы могут стать длиннее)", onlyStock, function (on) { onlyStock = on; store("onlyStock", on); });
+  s.appendChild(el("p", "Отдельные аспекты: снимите галочку с тех, что вы ещё не открыли."));
+  var g = el("div", null, "stock");
+  DATA.all.forEach(function (a) {
+    var l = el("label"), c = el("input"); c.type = "checkbox"; c.checked = locked.indexOf(a) < 0; c.setAttribute("aria-label", a);
+    c.onchange = function () { locked = locked.filter(function (x) { return x !== a; }); if (!c.checked) locked.push(a); save(); };
+    var i = el("img"); i.alt = ""; i.src = "icons/" + theme + "/" + a + ".png";
+    l.appendChild(c); l.appendChild(i); l.appendChild(el("span", a)); g.appendChild(l);
+  });
+  s.appendChild(g);
+}
 function pair(a) { var p = el("div"); p.appendChild(asp(GUIDE.recipes[a][0])); p.appendChild(document.createTextNode("+ ")); p.appendChild(asp(GUIDE.recipes[a][1])); return p; }
 $("bMenu").onclick = function () {
   var s = sheet("Меню"), add = function (t, f) { var b = el("button", t); b.style.cssText = "display:block;width:100%;margin-top:10px"; b.onclick = f; s.appendChild(b); };
   add("История", showHistory);
   add("Запасы аспектов", showStock);
+  add("Аспекты аддонов и неоткрытые", showLocks);
   add("Как получить аспекты", function () { showGuide(0); });
   add("Справка", showHelp);
+  add("Проверить обновления (у вас " + APP_VERSION + ")", function () {
+    if (A && A.openReleases) A.openReleases(); else window.open("https://github.com/ismn3505/AutoThaum/releases/latest");
+  });
   add(theme === "dark" ? "Светлая тема" : "Тёмная тема", function () { setTheme(theme === "dark" ? "light" : "dark"); closeSheet(); });
 };
 function showHistory() {
@@ -400,7 +441,7 @@ function showGuide(tab) {
     s.appendChild(el("p", "Выберите на столе исследований два аспекта и соедините их. Одно соединение тратит по одному очку каждого и даёт одно очко нового. Порядок такой, что обе части уже получены раньше."));
     GUIDE.order.forEach(function (a, i) {
       head(i + 1, [a]); s.appendChild(pair(a));
-      if (GUIDE.addonFrom[a]) s.appendChild(el("p", "Аддон " + GUIDE.addonFrom[a] + "." + (a === "Ira" || a === "Invidia" || a === "Gula" ? " Состав взят с вики, на вашем сервере не проверен." : ""), "note"));
+      if (GUIDE.addonFrom[a]) s.appendChild(el("p", "Аддон " + GUIDE.addonFrom[a] + "." + (a !== "Infernus" && a !== "Tempus" ? " Состав взят с вики, на вашем сервере не проверен." : ""), "note"));
     });
   }
 }
@@ -411,7 +452,8 @@ function showHelp() {
    ["Скриншот с компьютера", "Отправьте его себе в мессенджер, откройте на телефоне и нажмите «Поделиться», затем AutoThaum. Скриншот распознаётся точнее фото."],
    ["Редактор", "Выберите аспект и нажмите на клетку. Рука переставляет аспекты, ластик убирает, «дыра» убирает или возвращает клетку. «Отменить» возвращает предыдущий шаг."],
    ["Что проверить на поле", "Аспекты и дыры. Если что-то определилось неверно, особенно на фото, поставьте правильный аспект из палитры."],
-   ["Запасы аспектов", "Меню → «Запасы аспектов»: впишите, сколько у вас каждого аспекта. Количество не делает схемы длиннее, но среди самых коротких первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником. Число видно в углу плитки в палитре. Кнопка «Мой выбор» под схемой вычитает из запасов аспекты, которые надо поставить по ней; повторное нажатие возвращает их."],
+   ["Запасы аспектов", "Программа читает количество со списка аспектов на скриншоте (не с фото камеры) и запоминает его; скриншоты разных страниц списка дополняют друг друга. Меню → «Запасы аспектов»: здесь можно поправить или вписать число вручную. Количество не делает схемы длиннее, но среди самых коротких первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником. Число видно в углу плитки в палитре. Кнопка «Мой выбор» под схемой вычитает из запасов аспекты, которые надо поставить по ней; повторное нажатие возвращает их."],
+   ["Аддоны и неоткрытые аспекты", "Меню → «Аспекты аддонов и неоткрытые»: включите аспекты GregTech или Forbidden Magic, если они есть в вашей сборке, и снимите галочки с аспектов, которые вы ещё не открыли. Там же можно запретить ставить аспекты, которых у вас 0. Выключенные аспекты в палитре затемнены."],
    ["Правила", "Соседние клетки соединяются, если один аспект входит в состав другого. Например, Lux = Aer + Ignis. Одинаковые аспекты не соединяются."],
    ["Интернет", "Не нужен: всё считается на телефоне, снимки никуда не отправляются."]
   ].forEach(function (x) { s.appendChild(el("h2", x[0])); s.appendChild(el("p", x[1])); });

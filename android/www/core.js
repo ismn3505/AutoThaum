@@ -234,7 +234,192 @@ function analyze(img) {
   var b = findBoard(img), G = toGray(img), c = refineBoard(G, b.cx, b.cy, b.s);
   var r = readBoard(img, G, c[0], c[1], b.s, b.box, 10);
   r.center = c; r.s = b.s;
+  try { r.inventory = readInventory(img, c[0], c[1], b.s); } catch (e) { r.inventory = []; }
   return r;
+}
+
+// ------------------------------------------------------------------ список аспектов и их количество (как в recognize.py)
+var SN = 30, SPAD = 2, SLOT0 = [-302.2, -69.5], SLOT_PITCH = [32.1, 32.5], SMASK = [], SL = null;
+(function () {
+  for (var y = 0; y < SN; y++) for (var x = 0; x < SN; x++) {
+    var dx = x - (SN - 1) / 2, dy = y - (SN - 1) / 2;
+    SMASK.push(Math.hypot(dx, dy) <= 13.5 && !(dx > -1 && dy > 3));       // круг без угла с числом
+  }
+})();
+function unitVec(v) { var n = 0, i; for (i = 0; i < v.length; i++) n += v[i] * v[i]; n = Math.sqrt(n); if (n > 1e-6) for (i = 0; i < v.length; i++) v[i] /= n; return v; }
+/* a: Float32Array w*w*3, окно 30x30 со сдвигом (ox,oy) -> нормированный вектор по маске */
+function slotVec(a, w, ox, oy) {
+  var v = [], m = [0, 0, 0], cnt = 0, x, y, c, k = 0;
+  for (y = 0; y < SN; y++) for (x = 0; x < SN; x++, k++) if (SMASK[k]) { var p = ((y + oy) * w + x + ox) * 3; for (c = 0; c < 3; c++) m[c] += a[p + c]; cnt++; }
+  for (c = 0; c < 3; c++) m[c] /= cnt;
+  k = 0;
+  for (y = 0; y < SN; y++) for (x = 0; x < SN; x++, k++) if (SMASK[k]) { var q = ((y + oy) * w + x + ox) * 3; for (c = 0; c < 3; c++) v.push(a[q + c] - m[c]); }
+  return unitVec(v);
+}
+function slotTemplates() {
+  if (SL) return SL;
+  var raw = b64bytes(D_.slotTpl), n = D_.slotNames.length, M = [];
+  for (var i = 0; i < n; i++) M.push(slotVec(Float32Array.from(raw.subarray(i * SN * SN * 3, (i + 1) * SN * SN * 3)), SN, 0, 0));
+  SL = { M: M, names: D_.slotNames, bright: D_.slotBright, dim: D_.slotDim };
+  return SL;
+}
+function percentile(arr, q) {
+  var a = Array.from(arr).sort(function (x, y) { return x - y; }), pos = (a.length - 1) * q / 100, lo = Math.floor(pos), hi = Math.ceil(pos);
+  return a[lo] + (a[hi] - a[lo]) * (pos - lo);
+}
+function cellBright(cell) {     // 97-й процентиль средней яркости по маске (центр ячейки)
+  var w = SN + 2 * SPAD, out = [], k = 0;
+  for (var y = 0; y < SN; y++) for (var x = 0; x < SN; x++, k++) if (SMASK[k]) { var p = ((y + SPAD) * w + x + SPAD) * 3; out.push((cell[p] + cell[p + 1] + cell[p + 2]) / 3); }
+  return out;
+}
+function classifySlot(cell) {
+  var T = slotTemplates(), w = SN + 2 * SPAD, V = [], best = {}, idx = {};
+  for (var dy = 0; dy <= 2 * SPAD; dy++) for (var dx = 0; dx <= 2 * SPAD; dx++) V.push(slotVec(cell, w, dx, dy));
+  T.M.forEach(function (m, k) {
+    var sc = -2;
+    V.forEach(function (v) { var s = 0; for (var i = 0; i < v.length; i++) s += m[i] * v[i]; if (s > sc) sc = s; });
+    var n = T.names[k];
+    if (best[n] === undefined || sc > best[n]) { best[n] = sc; idx[n] = k; }
+  });
+  var order = Object.keys(best).map(function (n) { return [n, best[n]]; }).sort(function (a, b) { return b[1] - a[1]; });
+  return { order: order, idx: idx };
+}
+function emptySlot(cell) {
+  var w = SN + 2 * SPAD, mx = 0, k = 0;
+  for (var y = 0; y < SN; y++) for (var x = 0; x < SN; x++, k++) if (SMASK[k]) { var p = ((y + SPAD) * w + x + SPAD) * 3; mx = Math.max(mx, cell[p], cell[p + 1], cell[p + 2]); }
+  return mx < 82;
+}
+function isDim(cell, k) {
+  var T = slotTemplates(), ratio = percentile(cellBright(cell), 97) / Math.max(T.bright[k], 1);
+  return T.dim[k] ? ratio < 1.35 : ratio < 0.65;
+}
+function dropTop(white, H, W) {
+  var m = new Uint8Array(H * W), i, ch = true;
+  for (i = 0; i < W; i++) m[i] = white[i];
+  while (ch) {
+    ch = false;
+    for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
+      var p = y * W + x;
+      if (m[p] || !white[p]) continue;
+      if ((y > 0 && m[p - W]) || (y < H - 1 && m[p + W]) || (x > 0 && m[p - 1]) || (x < W - 1 && m[p + 1])) { m[p] = 1; ch = true; }
+    }
+  }
+  var out = new Uint8Array(H * W); for (i = 0; i < H * W; i++) out[i] = white[i] && !m[i] ? 1 : 0;
+  return out;
+}
+/* Глифы числа в правом нижнем углу ячейки (справа налево), как glyphs_of_slot2. */
+function glyphsOfSlot(img, x, y, s, wide) {
+  var x0 = roundEven(x - 4 * s), x1 = roundEven(x + 17 * s), y0, y1;
+  if (wide === "strip") { y0 = roundEven(y + 3 * s); y1 = roundEven(y + 17 * s); }
+  else if (wide) { y0 = roundEven(y + 4 * s); y1 = roundEven(y + 17 * s); }
+  else { y0 = roundEven(y + 6 * s); y1 = roundEven(y + 15 * s); }
+  var W = x1 - x0, H = y1 - y0, white = new Uint8Array(W * H), d = img.data, i, j;
+  for (j = 0; j < H; j++) for (i = 0; i < W; i++) {
+    var xx = x0 + i, yy = y0 + j;
+    if (xx < 0 || yy < 0 || xx >= img.w || yy >= img.h) continue;
+    var p = (yy * img.w + xx) * 4;
+    white[j * W + i] = Math.min(d[p], d[p + 1], d[p + 2]) > 200 ? 1 : 0;
+  }
+  if (wide === "strip") white = dropTop(white, H, W);
+  var hb = roundEven(7 * s) + 1;
+  if (wide && H > hb) {
+    var cnt = [], rw = roundEven(8 * s);
+    for (j = 0; j < H; j++) {
+      var tot = 0, right = 0;
+      for (i = 0; i < W; i++) { tot += white[j * W + i]; if (i >= W - rw) right += white[j * W + i]; }
+      cnt.push(wide === "strip" ? right * 1000 - tot : tot);
+    }
+    var r0 = 0, bs = -Infinity;
+    for (var r = 0; r + hb <= H; r++) { var sm = 0; for (j = r; j < r + hb; j++) sm += cnt[j]; if (sm > bs) { bs = sm; r0 = r; } }
+    white = white.slice(r0 * W, (r0 + hb) * W); H = hb;
+  }
+  var cols = [];
+  for (i = 0; i < W; i++) { for (j = 0; j < H; j++) if (white[j * W + i]) { cols.push(i); break; } }
+  if (!cols.length) return { gl: [], unc: false };
+  var groups = [], cur = [cols[0]];
+  for (i = 1; i < cols.length; i++) { if (cols[i] - cur[cur.length - 1] <= 1) cur.push(cols[i]); else { groups.push(cur); cur = [cols[i]]; } }
+  groups.push(cur);
+  var res = [], lastLeft = null, unc = false;
+  for (var g = groups.length - 1; g >= 0; g--) {
+    var a = groups[g][0], b = groups[g][groups[g].length - 1], w = b - a + 1, rows = [];
+    for (j = 0; j < H; j++) { for (i = a; i <= b; i++) if (white[j * W + i]) { rows.push(j); break; } }
+    var h = rows[rows.length - 1] - rows[0] + 1;
+    if (h < 5 * s - 0.6 || w > 6 * s + 1) {
+      if (res.length) { if (lastLeft - b <= 3 * s + 1) unc = true; break; }
+      continue;
+    }
+    if (lastLeft === null) { if (b < W - 1 - 7 * s) return { gl: [], unc: false }; }
+    else if (lastLeft - b > 3 * s + 1) break;
+    var blk = { w: w, h: h, px: new Uint8Array(w * h) };
+    for (j = 0; j < h; j++) for (i = 0; i < w; i++) blk.px[j * w + i] = white[(rows[0] + j) * W + a + i];
+    res.push(blk); lastLeft = a;
+    if (res.length === 4) break;
+  }
+  return { gl: res.reverse(), unc: unc };
+}
+/* Pillow BILINEAR для 8-битной картинки: треугольный фильтр, сначала по горизонтали, потом по вертикали. */
+function triW(n, size) {
+  var sc = n / size, fs = Math.max(sc, 1), sup = fs, out = [];
+  for (var i = 0; i < size; i++) {
+    var c = (i + 0.5) * sc, a = Math.max(0, Math.floor(c - sup + 0.5)), b = Math.min(n, Math.floor(c + sup + 0.5)), w = [], t = 0;
+    for (var j = a; j < b; j++) { var x = Math.abs((j - c + 0.5) / fs), v = x < 1 ? 1 - x : 0; w.push(v); t += v; }
+    out.push([a, w.map(function (v) { return t ? v / t : 0; })]);
+  }
+  return out;
+}
+function glyphFeat(blk) {
+  var W = blk.w, H = blk.h, src = new Float32Array(W * H), i, j, k;
+  for (i = 0; i < W * H; i++) src[i] = blk.px[i] * 255;
+  var clamp = function (v) { return v < 0 ? 0 : v > 255 ? 255 : Math.round(v); };
+  var mid = src, mw = W;
+  if (W !== 5) {
+    var wx = triW(W, 5); mid = new Float32Array(5 * H); mw = 5;
+    for (j = 0; j < H; j++) for (i = 0; i < 5; i++) { var v = 0; for (k = 0; k < wx[i][1].length; k++) v += src[j * W + wx[i][0] + k] * wx[i][1][k]; mid[j * 5 + i] = clamp(v); }
+  }
+  var out = mid;
+  if (H !== 7) {
+    var wy = triW(H, 7); out = new Float32Array(mw * 7);
+    for (j = 0; j < 7; j++) for (i = 0; i < mw; i++) { var u = 0; for (k = 0; k < wy[j][1].length; k++) u += mid[(wy[j][0] + k) * mw + i] * wy[j][1][k]; out[j * mw + i] = clamp(u); }
+  }
+  var f = []; for (i = 0; i < 35; i++) f.push(out[i] / 255);
+  return { f: f, ratio: W / Math.max(H, 1) };
+}
+function readDigits(gl, thr) {
+  thr = thr || 4.0;
+  var out = "";
+  for (var g = gl.length - 1; g >= 0; g--) {
+    var ft = glyphFeat(gl[g]), best = null, bd = 1e9;
+    Object.keys(D_.digits).forEach(function (dg) {
+      D_.digits[dg].forEach(function (smp) {
+        var dist = 3 * Math.abs(smp[1] - ft.ratio);
+        for (var i = 0; i < 35; i++) dist += Math.abs(smp[0][i] - ft.f[i]);
+        if (dist < bd) { bd = dist; best = dg; }
+      });
+    });
+    if (best === null || bd > thr) break;
+    out = best + out;
+  }
+  return out;
+}
+function readInventory(img, cx, cy, s) {
+  var out = [], isNum = function (t) { return /^[0-9]+$/.test(t); };
+  for (var col = 0; col < 5; col++) for (var row = 0; row < 5; row++) {
+    var x = cx + (SLOT0[0] + SLOT_PITCH[0] * col) * s, y = cy + (SLOT0[1] + SLOT_PITCH[1] * row) * s;
+    var cell = cropIcon(img, x, y, s, SN + 2 * SPAD), dim = emptySlot(cell), cl = classifySlot(cell), top = cl.order[0];
+    if (dim && top[1] < 0.75) continue;
+    if (top[1] < 0.55) continue;                     // незнакомый значок: не приписывать его число чужому
+    var r = glyphsOfSlot(img, x, y, s, false), txt = r.gl.length ? readDigits(r.gl) : "", unc = r.unc;
+    if (!isNum(txt) || unc) {
+      var modes = [true, "strip"];
+      for (var m = 0; m < 2; m++) {
+        var r2 = glyphsOfSlot(img, x, y, s, modes[m]), t2 = r2.gl.length ? readDigits(r2.gl) : "";
+        if (isNum(t2) && !r2.unc && t2.length === r2.gl.length) { txt = t2; unc = false; break; }
+      }
+    }
+    var cnt = isNum(txt) && !unc ? parseInt(txt, 10) : (isDim(cell, cl.idx[top[0]]) ? 0 : null);
+    out.push({ col: col, row: row, name: top[0], score: top[1], count: cnt });
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ фото с камеры
@@ -387,7 +572,7 @@ function setup(cells, fixed, same, stock) {
   var pen = stockPenalty(stock);
   P.w = new Int32Array(P.C * K);
   for (var i0 = 0; i0 < P.C; i0++) NAMES.forEach(function (a, k) { P.w[i0 * K + k] = STEP + pen[a]; });
-  D_.locked.forEach(function (a) { for (var i = 0; i < P.C; i++) P.w[i * K + AI[a]] = INF; });      // не открытые игроком аспекты
+  AVOID.forEach(function (a) { if (AI[a] !== undefined) for (var i = 0; i < P.C; i++) P.w[i * K + AI[a]] = INF; });      // не открытые игроком аспекты
   Object.keys(fixed).sort().forEach(function (c) { var i = ci[c]; P.w.fill(INF, i * K, i * K + K); P.w[i * K + AI[fixed[c]]] = 0; P.term.push(i * K + AI[fixed[c]]); });
   return P;
 }
@@ -522,7 +707,7 @@ function solveGreedy(cells, fixed, same, want, limit) {
   return finish(sols, fixed, want, same);
 }
 function diagnose(cells, fixed, same) {
-  var on = Object.keys(fixed).map(function (c) { return fixed[c]; }), ok = NAMES.map(function (a) { return D_.locked.indexOf(a) < 0 || on.indexOf(a) >= 0; });
+  var on = Object.keys(fixed).map(function (c) { return fixed[c]; }), ok = NAMES.map(function (a) { return AVOID.indexOf(a) < 0 || on.indexOf(a) >= 0; });
   var P = setup(cells, fixed, same), links = P.rel.map(function (r) { var b = 0n; r.forEach(function (j) { if (ok[j]) b |= 1n << BigInt(j); }); return b; });
   var fc = Object.keys(fixed).sort(), isFixed = new Set(fc.map(function (c) { return P.ci[c]; }));
   var spread = function (can) { var o = 0n, i = 0; while (can) { if (can & 1n) o |= links[i]; can >>= 1n; i++; } return o; };
@@ -558,7 +743,9 @@ function diagnose(cells, fixed, same) {
   return { possible: true, why: "Подходящая схема не нашлась: для всех цепочек сразу не хватает места. Сверьте поле с игрой, особенно дыры." };
 }
 /* Полный поиск: [схемы], доказано ли, объяснение. */
-function find(cells, fixed, same, limit, stock) {
+var AVOID = D_.locked.slice();       // аспекты, которые нельзя ставить в схемы
+function find(cells, fixed, same, limit, stock, avoid) {
+  AVOID = D_.locked.concat(avoid || []);
   var d = diagnose(cells, fixed, same);
   if (!d.possible) return { sols: [], proven: true, why: d.why };
   var r = solveShortest(cells, fixed, same, 4, limit || 12000, stock);
@@ -567,14 +754,14 @@ function find(cells, fixed, same, limit, stock) {
   return r;
 }
 
-if (IN_NODE) module.exports = { analyze: analyze, analyzePhoto: analyzePhoto, guessCorners: guessCorners, find: find, solveShortest: solveShortest, solveGreedy: solveGreedy, stockPenalty: stockPenalty, hexCells: hexCells, homography: homography, linked: linked, NEIGH: NEIGH };
+if (IN_NODE) module.exports = { analyze: analyze, readInventory: readInventory, analyzePhoto: analyzePhoto, guessCorners: guessCorners, find: find, solveShortest: solveShortest, solveGreedy: solveGreedy, stockPenalty: stockPenalty, hexCells: hexCells, homography: homography, linked: linked, NEIGH: NEIGH };
 else if (typeof importScripts !== "undefined") onmessage = function (ev) {
   var m = ev.data, out;
   try {
     if (m.op === "analyze") out = analyze(m.img);
     else if (m.op === "corners") out = guessCorners(m.img);
     else if (m.op === "photo") out = analyzePhoto(m.img, m.corners);
-    else out = find(m.cells, m.fixed, m.same, 0, m.stock);
+    else out = find(m.cells, m.fixed, m.same, 0, m.stock, m.avoid);
     postMessage({ id: m.id, out: out });
   } catch (e) { postMessage({ id: m.id, err: String(e.message || e) }); }
 };

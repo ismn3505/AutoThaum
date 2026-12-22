@@ -46,6 +46,14 @@ def settings_path():
     return os.path.join(os.path.dirname(d), "settings.json") if d else None
 
 
+APP_VERSION = "1.4"
+RELEASES_API = "https://api.github.com/repos/ismn3505/AutoThaum/releases/latest"
+
+
+def _ver(s):
+    return tuple(int(x) for x in "".join(c for c in s if c.isdigit() or c == ".").split(".") if x)
+
+
 def load_settings():
     p = settings_path()
     try:
@@ -117,6 +125,10 @@ class App(BaseTk):
         self.settings = load_settings()
         self.inv = {a: (None if v is None else int(v)) for a, v in self.settings.get("stock", {}).items() if a in A.ALL}
         self._edited = set(self.settings.get("stock_edited", []))
+        # неоткрытые аспекты: в схемы не ставятся; новые аспекты аддонов по умолчанию считаются неоткрытыми
+        self.locked = set(self.settings.get("locked", sorted(A.NEW_ADDON))) & set(A.ALL)
+        self.only_stock = bool(self.settings.get("only_stock", False))
+        self._undo, self._snap, self._in_stroke, self._stroke_pushed = [], (0, {}), False, False
         self.theme_name = self.settings.get("theme", TH.DEFAULT_THEME)
         if self.theme_name not in TH.THEMES:
             self.theme_name = TH.DEFAULT_THEME
@@ -126,6 +138,8 @@ class App(BaseTk):
         self._make_tile()
         self._build_ui()
         self._apply_canvas_colors()
+        if self.settings.get("check_updates", True) and "--no-update" not in sys.argv:
+            threading.Thread(target=self._check_update, daemon=True).start()
         self.bind("<Control-KeyPress>", self._ctrl_key)
         self.bind("<Alt-KeyPress>", self._alt_key)
         self._chosen = None              # (номер варианта, {аспект: сколько списано}) - выбранная схема
@@ -181,11 +195,24 @@ class App(BaseTk):
         ttk.Button(bar, text="Стандартное (Ctrl+N)", command=self._standard).pack(side="left", padx=2)
         ttk.Button(bar, text="Очистить поле (Ctrl+E)", command=self._clear_aspects).pack(side="left", padx=2)
         ttk.Button(bar, text="Сбросить к распознанному (Ctrl+R)", command=self._reset_recognized).pack(side="left", padx=2)
+        ttk.Button(bar, text="Отменить (Ctrl+Z)", command=self.undo).pack(side="left", padx=2)
         bar2 = ttk.Frame(left)
         bar2.pack(fill="x", padx=4, pady=(4, 0))
         ttk.Label(bar2, text="Запасы:").pack(side="left")
         ttk.Button(bar2, text="Количество аспекта… (Ctrl+K)", command=self.edit_count).pack(side="left", padx=2)
         ttk.Button(bar2, text="Сбросить количества (Ctrl+Shift+K)", command=self.reset_counts).pack(side="left", padx=2)
+        self.only_var = tk.BooleanVar(value=self.only_stock)
+        ttk.Checkbutton(bar2, text="Не ставить аспекты, которых 0 (Ctrl+B)", variable=self.only_var,
+                        command=self._only_changed).pack(side="left", padx=(8, 2))
+        bar3 = ttk.Frame(left)
+        bar3.pack(fill="x", padx=4, pady=(4, 0))
+        ttk.Label(bar3, text="Аспекты аддонов:").pack(side="left")
+        self.group_vars = {}
+        for g, names in A.ADDON_GROUPS.items():
+            v = tk.BooleanVar(value=not (set(names) & self.locked))
+            self.group_vars[g] = v
+            ttk.Checkbutton(bar3, text=f"{g} ({', '.join(names)})", variable=v,
+                            command=lambda g=g: self._group_changed(g)).pack(side="left", padx=(6, 2))
         self.board = tk.Canvas(left, width=420, height=300, highlightthickness=0)
         self.board.pack(fill="both", expand=True, padx=4, pady=(4, 0))
         self.hint_var = tk.StringVar(value="Перетащите сюда скриншот стола исследований (можно несколько: страницы списка аспектов)")
@@ -205,6 +232,7 @@ class App(BaseTk):
         self.pal.bind("<ButtonRelease-1>", self._pal_release)
         self.pal.bind("<Motion>", self._pal_hover)
         self.pal.bind("<Double-Button-1>", self._pal_count)
+        self.pal.bind("<Button-3>", self._pal_lock)
         self.pal.bind("<Configure>", self._pal_resized)
         self.bind("<Escape>", lambda e: self._select_tool("hand"))
         self.bind("<F1>", lambda e: self.open_help())
@@ -423,7 +451,8 @@ class App(BaseTk):
 
     # физические клавиши Windows (keycode): работают в любой раскладке, в том числе в русской
     KEYS = {79: "open", 86: "paste", 76: "clear", 80: "mode", 72: "history", 84: "theme", 78: "standard",
-            69: "empty", 82: "reset", 75: "count", 189: "less", 109: "less", 187: "more", 107: "more"}
+            69: "empty", 82: "reset", 75: "count", 189: "less", 109: "less", 187: "more", 107: "more",
+            90: "undo", 66: "only"}
 
     def _ctrl_key(self, ev):
         """Ctrl+клавиша для всех кнопок окна."""
@@ -438,7 +467,8 @@ class App(BaseTk):
          "history": self.open_history, "theme": self._toggle_theme, "standard": self._standard,
          "empty": self._clear_aspects, "reset": self._reset_recognized,
          "count": self.reset_counts if shift else self.edit_count,
-         "less": lambda: self._change_radius(-1), "more": lambda: self._change_radius(1)}[act]()
+         "less": lambda: self._change_radius(-1), "more": lambda: self._change_radius(1),
+         "undo": self.undo, "only": lambda: (self.only_var.set(not self.only_var.get()), self._only_changed())}[act]()
         return "break"
 
     def clear(self):
@@ -495,12 +525,18 @@ class App(BaseTk):
             self.inv[k] = v
             self._edited.discard(k)          # свежий скриншот важнее ручной правки
         self._save_stock()
+        seen = set(merged) | {v["aspect"] for v in self.cells.values() if v["aspect"]}
+        opened = sorted(self.locked & seen)
+        if opened:                           # аспект есть на скриншоте - значит, он у вас открыт
+            self.locked -= set(opened)
+            self._save_flags()
         self._after_field_change()
         self._fill_inv()
         if self.cells:
             n = sum(1 for v in self.cells.values() if v["aspect"])
             self.status.set(f"Скриншотов: {len(self.shots)}. На поле стоят аспектов: {n}. "
-                            f"Дыр: {sum(1 for v in self.cells.values() if not v['exists'])}. Проверьте поле и нажмите «Найти шаблоны».")
+                            f"Дыр: {sum(1 for v in self.cells.values() if not v['exists'])}. Проверьте поле и нажмите «Найти шаблоны»."
+                            + (" Теперь считаются открытыми: " + ", ".join(opened) + "." if opened else ""))
         else:
             self.status.set("Поле исследования не найдено на скриншоте.")
 
@@ -554,6 +590,79 @@ class App(BaseTk):
         self._draw_palette()
         self.status.set("Количества аспектов сброшены.")
 
+    def _check_update(self):
+        """При запуске: есть ли на GitHub версия новее. В запрос уходит только адрес страницы релизов."""
+        try:
+            import urllib.request
+            req = urllib.request.Request(RELEASES_API, headers={"User-Agent": "AutoThaum", "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            tag, url = data.get("tag_name", ""), data.get("html_url", "")
+            if url.startswith("https://github.com/ismn3505/AutoThaum/") and _ver(tag) > _ver(APP_VERSION) \
+                    and self.settings.get("skip_version") != tag:
+                self.after(1500, lambda: self._offer_update(tag, url))
+        except Exception:
+            pass                                   # нет интернета - просто работаем дальше
+
+    def _offer_update(self, tag, url):
+        if messagebox.askyesno("AutoThaum", f"Вышла новая версия AutoThaum {tag.lstrip('v')} (у вас {APP_VERSION}).\n"
+                               "Открыть страницу загрузки в браузере?\n\n«Нет» - больше не напоминать об этой версии."):
+            import webbrowser
+            webbrowser.open(url)
+        else:
+            self.settings["skip_version"] = tag
+            save_settings(self.settings)
+
+    def _save_flags(self):
+        self._sync_groups()
+        self.settings["locked"] = sorted(self.locked)
+        self.settings["only_stock"] = self.only_stock
+        save_settings(self.settings)
+
+    def _pal_lock(self, ev):
+        """Правый клик по аспекту в палитре: отметить неоткрытым (в схемы не ставится) или снова открытым."""
+        key = self._pal_at(ev)
+        if key not in A.ALL:
+            return
+        if key in self.locked:
+            self.locked.discard(key)
+            self.status.set(f"{key} снова открыт: программа может ставить его в схемы.")
+        else:
+            self.locked.add(key)
+            self.status.set(f"{key} отмечен неоткрытым: программа не будет ставить его в схемы. Правый клик ещё раз - вернуть.")
+        self._save_flags()
+        self._draw_palette()
+
+    def _group_changed(self, g):
+        """Переключатель группы аспектов аддона: включить все её аспекты или выключить (считать неоткрытыми)."""
+        names = A.ADDON_GROUPS[g]
+        if self.group_vars[g].get():
+            self.locked -= set(names)
+            self.status.set(f"Аспекты {g} включены: {', '.join(names)}. Программа может ставить их в схемы.")
+        else:
+            self.locked |= set(names)
+            self.status.set(f"Аспекты {g} выключены: в схемы не ставятся. Включите, если они есть в вашей сборке.")
+        self._save_flags()
+        self._draw_palette()
+
+    def _sync_groups(self):
+        for g, names in A.ADDON_GROUPS.items():
+            if g in getattr(self, "group_vars", {}):
+                self.group_vars[g].set(not (set(names) & self.locked))
+
+    def _only_changed(self):
+        self.only_stock = bool(self.only_var.get())
+        self._save_flags()
+        self.status.set("Аспекты, которых у вас 0, в схемы не ставятся. Схемы могут стать длиннее." if self.only_stock
+                        else "Аспекты, которых у вас 0, снова можно ставить (они идут последними).")
+
+    def _avoid(self):
+        """Аспекты, которые нельзя ставить в схемы: неоткрытые и, если включено, те, которых 0."""
+        av = set(self.locked)
+        if self.only_stock:
+            av |= {a for a, v in self.inv.items() if v == 0}
+        return av
+
     def _stock_note(self):
         n = sum(1 for v in self.inv.values() if v is not None)
         return (f"Запасы учтены ({n} аспектов): из самых коротких схем первыми идут те, где больше аспектов, которых у вас много."
@@ -576,11 +685,27 @@ class App(BaseTk):
         self.cells = new
         self.radius = radius
 
-    def _after_field_change(self):
+    def _after_field_change(self, record=True):
+        snap = (self.radius, {k: (v["exists"], v["aspect"]) for k, v in self.cells.items()})
+        if record and snap != self._snap and not (self._in_stroke and self._stroke_pushed):
+            self._undo.append(self._snap)          # мазок мышью по полю отменяется целиком
+            del self._undo[:-100]
+            self._stroke_pushed = self._in_stroke
+        self._snap = snap
         self.rad_var.set(str(self.radius) if self.cells else "–")
         n = sum(1 for v in self.cells.values() if v["exists"] and v["aspect"])
         self.go.configure(state="normal" if n >= 2 and not self._searching else "disabled")
         self._show_board()
+
+    def undo(self):
+        """Ctrl+Z: вернуть поле, каким оно было до последнего изменения."""
+        if not self._undo:
+            self.status.set("Отменять нечего.")
+            return
+        self.radius, cells = self._undo.pop()
+        self.cells = {k: {"exists": e, "aspect": a} for k, (e, a) in cells.items()}
+        self._after_field_change(record=False)
+        self.status.set("Последнее изменение поля отменено." + (f" Можно отменить ещё {len(self._undo)}." if self._undo else ""))
 
     def _change_radius(self, d):
         r = (self.radius if self.cells else 3) + d
@@ -648,6 +773,9 @@ class App(BaseTk):
                 if key not in self._pal_imgs:
                     self._pal_imgs[key] = ImageTk.PhotoImage(self.sprites.get(key, T - 4))
                 self.pal.create_image(x + T / 2 - 1, y + T / 2 - 1, image=self._pal_imgs[key])
+                if key in self.locked:            # неоткрытый: затемнён и перечёркнут
+                    self.pal.create_rectangle(x - 1, y - 1, x + T - 1, y + T - 1, fill="#000000", stipple="gray50", outline="")
+                    self.pal.create_line(x + 3, y + 3, x + T - 5, y + T - 5, fill="#d04020", width=2)
                 if key in self.inv:
                     n = self.inv[key]
                     txt = "?" if n is None else (str(n) if n < 1000 else f"{n // 1000}k")
@@ -671,6 +799,7 @@ class App(BaseTk):
             if key in A.ALL:
                 n = self.inv.get(key, "нет данных") if key in self.inv else "нет данных"
                 tip += f"  ·  в запасе: {'не прочитано' if n is None else n}  ·  двойной клик - изменить"
+                tip += "  ·  НЕ ОТКРЫТ (правый клик - открыть)" if key in self.locked else "  ·  правый клик - не открыт"
             self.hint_var.set(tip)
 
     def _select_tool(self, key):
@@ -756,6 +885,7 @@ class App(BaseTk):
         self._after_field_change()
 
     def _board_press(self, ev):
+        self._in_stroke, self._stroke_pushed = True, False
         c = self._cell_at(ev.x, ev.y)
         self._last_painted = c
         if c is None:
@@ -781,6 +911,7 @@ class App(BaseTk):
                 self._paint(c)
 
     def _board_release(self, ev):
+        self._in_stroke = False
         d = self._drag
         if d and d["src"] is not None:
             dst = self._cell_at_root(ev.x_root, ev.y_root)
@@ -838,6 +969,10 @@ class App(BaseTk):
             return
         field = ex, fixed, sl = self._field()
         stock = dict(self.inv)
+        avoid = self._avoid()
+        A.LOCKED.clear()
+        A.LOCKED.update(avoid)                 # решатель не ставит эти аспекты (на поле они остаются)
+        self._avoided = avoid
         if len(fixed) < 2:
             messagebox.showinfo("AutoThaum", "На поле меньше двух аспектов — соединять нечего.")
             return
@@ -876,7 +1011,9 @@ class App(BaseTk):
             self.status.set("Ошибка: " + err)
             return
         if not sols:
-            self.status.set(why)
+            av = sorted(getattr(self, "_avoided", ()))
+            self.status.set(why + (f" Не использовались: {', '.join(av[:12])}{'…' if len(av) > 12 else ''} (неоткрытые"
+                                   + (" или их 0" if self.only_stock else "") + "). Возможно, без них схемы нет." if av else ""))
             return
         note = "одинаковые аспекты рядом соединяются" if sl else None
         self.status.set(f"Кратчайших схем: {len(sols)}, добавить аспектов: {sols[0].cost}."
@@ -974,7 +1111,12 @@ class App(BaseTk):
         ("Количество аспектов", """Программа читает количество со списка аспектов на скриншоте и пишет его в углу плитки в палитре ("?" - число не прочиталось). Двойной клик по плитке - ввести количество вручную; пусто - неизвестно.
 Количество не делает схемы длиннее: программа всегда ищет самые короткие. Но если коротких схем несколько, первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником.
 Количества запоминаются между запусками. Свежий скриншот списка обновляет их. Ctrl+K или кнопка «Количество аспекта…» задаёт число для аспекта, выбранного в палитре. «Сбросить количества» забывает все числа.
-Кнопка «Мой выбор» под шаблоном вычитает из запасов аспекты, которые надо поставить по этой схеме. Нажмите её ещё раз, если передумали: аспекты вернутся."""),
+Кнопка «Мой выбор» под шаблоном вычитает из запасов аспекты, которые надо поставить по этой схеме. Нажмите её ещё раз, если передумали: аспекты вернутся.
+Галочка «Не ставить аспекты, которых 0» (Ctrl+B) запрещает ставить в схемы аспекты, которых у вас нет совсем. Схемы при этом могут стать длиннее."""),
+        ("Неоткрытые аспекты и аддоны", """Правый клик по аспекту в палитре отмечает его неоткрытым: он затемняется и перечёркивается, и программа не ставит его в схемы (на поле он остаётся). Правый клик ещё раз возвращает его.
+Строка «Аспекты аддонов» включает аспекты GregTech (Electrum, Magneto, Nebrisum, Radio, Strontio) и новые аспекты Forbidden Magic (Luxuria, Desidia, Superbia). По умолчанию они выключены: включите их, если они есть в вашей сборке.
+Если аспект попался на скриншоте, программа сама считает его открытым."""),
+        ("Обновления", """При запуске программа смотрит на GitHub, вышла ли новая версия, и предлагает открыть страницу загрузки. «Нет» - больше не напоминать об этой версии. Без интернета программа просто работает дальше."""),
         ("Горячие клавиши", """Сочетания работают в любой раскладке и подписаны на кнопках.
 • Ctrl+O - открыть скриншоты, Ctrl+V - вставить скриншот, Ctrl+L - очистить всё.
 • Enter или F5 - найти шаблоны, Ctrl+P - переключить правила, Ctrl+T - тема.
@@ -982,6 +1124,8 @@ class App(BaseTk):
 • Ctrl+минус / Ctrl+плюс - радиус поля, Ctrl+N - стандартное поле, Ctrl+E - очистить поле, Ctrl+R - сбросить к распознанному.
 • Ctrl+K - количество выбранного в палитре аспекта, Ctrl+Shift+K - сбросить все количества.
 • Ctrl+1…4 - копировать вариант 1…4, Ctrl+Shift+1…4 - сохранить его, Alt+1…4 - «Мой выбор» (списать аспекты из запасов).
+• Ctrl+Z - отменить последнее изменение поля, Ctrl+B - не ставить аспекты, которых 0.
+• Правый клик по аспекту в палитре - неоткрытый / открытый.
 • Esc - снова «рука»; в отдельных окнах Esc закрывает окно.
 • Окно варианта: Ctrl+S сохранить, Ctrl+C копировать. История: Enter показать, Ctrl+F загрузить поле, Ctrl+O папка, Del удалить. Гайд: Ctrl+Tab - другая вкладка."""),
         ("Как получить аспекты", """Кнопка «Как получить аспекты» (F2) открывает пошаговый гайд для Minecraft с Thaumcraft 4. В нём две вкладки: «Таумометр» - что и в каком порядке сканировать, и «Соединение» - как получить каждый аспект на столе исследований."""),
@@ -1123,7 +1267,7 @@ class App(BaseTk):
             head(tx2, n, [a])
             pair(tx2, a)
             tx2.insert("end", "\n")
-            tx2.insert("end", f"Аддон {G.ADDON_FROM[a]}." + (" Состав взят с вики, на вашем сервере не проверен." if a in ("Ira", "Invidia", "Gula") else "") + "\n", "note")
+            tx2.insert("end", f"Аддон {G.ADDON_FROM[a]}." + (" Состав взят с вики, на вашем сервере не проверен." if a not in ("Infernus", "Tempus") else "") + "\n", "note")
         tx2.configure(state="disabled")
         self._guide_nb, self._guide_tx = nb, (tx, tx2)
 
