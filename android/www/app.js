@@ -263,7 +263,7 @@ $("bFind").onclick = function () {
   setBusy(true); status("Ищу кратчайшие схемы…");
   ask("find", { cells: cells, fixed: fixedOf(st), same: false, stock: stock }).then(function (r) {
     if (snap() !== was) return status("Поле изменилось во время поиска. Нажмите «Найти схемы» ещё раз.");
-    results = r.sols.length ? { st: st, sols: r.sols } : null;
+    results = r.sols.length ? { st: st, sols: r.sols, fresh: true, chosen: null } : null;
     showResults();
     if (!results) return status(r.why);
     status("Кратчайших схем: " + r.sols.length + ", добавить аспектов: " + r.sols[0].cost + "." + (r.proven ? " Короче не бывает." : " Возможно, есть и короче: поле слишком сложное для полной проверки.") + (Object.keys(stock).some(function (a) { return stock[a]; }) ? " Первыми идут схемы, где больше аспектов из ваших запасов." : ""));
@@ -284,8 +284,35 @@ function showResults() {
     };
     b2.onclick = function () { A.share(cv.toDataURL("image/png").split(",")[1]); };
     r.style.marginTop = "8px"; r.appendChild(b1); if (A) r.appendChild(b2);
+    if (results.fresh) {                     // «Мой выбор»: только для схем текущего поиска
+      var b3 = el("button", results.chosen && results.chosen.n === i ? "✓ Выбрано, отменить" : "Мой выбор");
+      b3.onclick = function () { chooseVariant(i); };
+      r.appendChild(b3);
+    }
     card.appendChild(cv); card.appendChild(r); box.appendChild(card);
   });
+}
+function chooseVariant(n) {
+  // списать из запасов аспекты, которые надо поставить по схеме n; повторно - вернуть
+  var prev = results.chosen;
+  if (prev) Object.keys(prev.spent).forEach(function (a) { if (stock[a] != null) stock[a] += prev.spent[a]; });
+  results.chosen = null;
+  if (prev && prev.n === n) {
+    store("stock", stock); buildPalette(); showResults();
+    return status("Выбор варианта " + (n + 1) + " отменён, аспекты возвращены в запасы.");
+  }
+  var need = {}, sol = results.sols[n], spent = {}, unknown = [], short = [];
+  Object.keys(sol.placed).forEach(function (k) { var a = sol.placed[k]; need[a] = (need[a] || 0) + 1; });
+  Object.keys(need).sort().forEach(function (a) {
+    var have = stock[a], k = need[a];
+    if (have == null) { unknown.push(a); return; }
+    if (have < k) short.push(a + " (нужно " + k + ", есть " + have + ")");
+    spent[a] = Math.min(have, k); stock[a] = have - spent[a];
+  });
+  results.chosen = { n: n, spent: spent };
+  store("stock", stock); buildPalette(); showResults();
+  var list = Object.keys(spent).map(function (a) { return a + " −" + spent[a]; }).join(", ");
+  status("Вариант " + (n + 1) + " выбран. Списано: " + (list || "ничего") + "." + (unknown.length ? " Количество неизвестно, не списано: " + unknown.join(", ") + "." : "") + (short.length ? " Не хватает: " + short.join(", ") + "." : "") + " Нажмите ещё раз, чтобы отменить.");
 }
 $("full").onclick = function () { if (this.classList.contains("z")) this.style.display = "none"; else this.classList.add("z"); };
 
@@ -384,7 +411,7 @@ function showHelp() {
    ["Скриншот с компьютера", "Отправьте его себе в мессенджер, откройте на телефоне и нажмите «Поделиться», затем AutoThaum. Скриншот распознаётся точнее фото."],
    ["Редактор", "Выберите аспект и нажмите на клетку. Рука переставляет аспекты, ластик убирает, «дыра» убирает или возвращает клетку. «Отменить» возвращает предыдущий шаг."],
    ["Что проверить на поле", "Аспекты и дыры. Если что-то определилось неверно, особенно на фото, поставьте правильный аспект из палитры."],
-   ["Запасы аспектов", "Меню → «Запасы аспектов»: впишите, сколько у вас каждого аспекта. Количество не делает схемы длиннее, но среди самых коротких первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником. Число видно в углу плитки в палитре."],
+   ["Запасы аспектов", "Меню → «Запасы аспектов»: впишите, сколько у вас каждого аспекта. Количество не делает схемы длиннее, но среди самых коротких первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником. Число видно в углу плитки в палитре. Кнопка «Мой выбор» под схемой вычитает из запасов аспекты, которые надо поставить по ней; повторное нажатие возвращает их."],
    ["Правила", "Соседние клетки соединяются, если один аспект входит в состав другого. Например, Lux = Aer + Ignis. Одинаковые аспекты не соединяются."],
    ["Интернет", "Не нужен: всё считается на телефоне, снимки никуда не отправляются."]
   ].forEach(function (x) { s.appendChild(el("h2", x[0])); s.appendChild(el("p", x[1])); });

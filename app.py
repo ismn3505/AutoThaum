@@ -127,6 +127,8 @@ class App(BaseTk):
         self._build_ui()
         self._apply_canvas_colors()
         self.bind("<Control-KeyPress>", self._ctrl_key)
+        self.bind("<Alt-KeyPress>", self._alt_key)
+        self._chosen = None              # (номер варианта, {аспект: сколько списано}) - выбранная схема
         if HAVE_DND:
             self.drop_target_register(DND_FILES)
             self.dnd_bind("<<Drop>>", self._on_drop)
@@ -361,6 +363,60 @@ class App(BaseTk):
         self.theme_box.set(nxt)
         self.set_theme(nxt)
 
+    def _alt_key(self, ev):
+        if 49 <= ev.keycode <= 52:                     # Alt+1..4: «Мой выбор»
+            self.choose_variant(ev.keycode - 49)
+            return "break"
+        return None
+
+    def choose_variant(self, n):
+        """«Мой выбор»: списать из запасов аспекты, которые надо поставить в этой схеме. Повторно - вернуть."""
+        if not self._last or n >= len(self._last[0]):
+            return
+        prev = self._chosen
+        if prev:                                       # сначала вернуть то, что списали за прошлый выбор
+            for a, k in prev[1].items():
+                if self.inv.get(a) is not None:
+                    self.inv[a] += k
+            self._chosen = None
+        if prev and prev[0] == n:
+            self._save_stock()
+            self._draw_palette()
+            self._update_choice_buttons()
+            self.status.set(f"Выбор варианта {n + 1} отменён, аспекты возвращены в запасы.")
+            return
+        need = {}
+        for a, _mode in self._last[0][n].placed.values():
+            need[a] = need.get(a, 0) + 1
+        spent, unknown, short = {}, [], []
+        for a, k in sorted(need.items()):
+            have = self.inv.get(a)
+            if have is None:
+                unknown.append(a)
+                continue
+            if have < k:
+                short.append(f"{a} (нужно {k}, есть {have})")
+            spent[a] = min(have, k)
+            self.inv[a] = have - spent[a]
+        self._chosen = (n, spent)
+        self._save_stock()
+        self._draw_palette()
+        self._update_choice_buttons()
+        msg = f"Вариант {n + 1} выбран. Списано: " + (", ".join(f"{a} −{k}" for a, k in spent.items()) or "ничего") + "."
+        if unknown:
+            msg += " Количество неизвестно, не списано: " + ", ".join(unknown) + "."
+        if short:
+            msg += " Не хватает: " + ", ".join(short) + "."
+        self.status.set(msg + " Нажмите ещё раз, чтобы отменить.")
+
+    def _update_choice_buttons(self):
+        for i, b in enumerate(getattr(self, "_choice_btns", [])):
+            try:
+                hk = f" (Alt+{i + 1})" if i < 4 else ""
+                b.configure(text=("✓ Выбрано, отменить" if self._chosen and self._chosen[0] == i else "Мой выбор") + hk)
+            except tk.TclError:
+                pass
+
     def _result_action(self, n, save):
         if n < len(self.result_imgs):
             (self.save(self.result_imgs[n], n) if save else self.copy(self.result_imgs[n]))
@@ -386,7 +442,7 @@ class App(BaseTk):
         return "break"
 
     def clear(self):
-        self.result_imgs, self._last = [], None
+        self.result_imgs, self._last, self._chosen = [], None, None
         self.shots, self.cells, self.solutions = [], {}, []           # запасы остаются: это ваш инвентарь
         self.radius = 0
         self._recognized = None
@@ -815,7 +871,7 @@ class App(BaseTk):
             return
         for w in self.inner.winfo_children():
             w.destroy()
-        self.result_imgs, self._last = [], None
+        self.result_imgs, self._last, self._chosen = [], None, None
         if err:
             self.status.set("Ошибка: " + err)
             return
@@ -849,6 +905,7 @@ class App(BaseTk):
         for w in self.inner.winfo_children():
             w.destroy()
         self._thumbs = []
+        self._choice_btns = []
         avail = max(cw - 24, 120)         # ширина панели справа; шаблоны идут столбиком с прокруткой
         for i, img in enumerate(self.result_imgs):
             k = min(1.0, avail / img.width)
@@ -866,6 +923,11 @@ class App(BaseTk):
             hk = f" (Ctrl+{i + 1})" if i < 4 else ""
             ttk.Button(bar, text="Сохранить" + (f" (Ctrl+Shift+{i + 1})" if i < 4 else ""), command=lambda im=img, n=i: self.save(im, n)).pack(side="left", padx=2)
             ttk.Button(bar, text="Копировать" + hk, command=lambda im=img: self.copy(im)).pack(side="left", padx=2)
+            if self._last and i < len(self._last[0]):       # только для схем текущего поиска, не для истории
+                b = ttk.Button(bar, command=lambda n=i: self.choose_variant(n))
+                b.pack(side="left", padx=2)
+                self._choice_btns.append(b)
+        self._update_choice_buttons()
         self.canvas.yview_moveto(0)
 
     def _open_full(self, img, n):
@@ -895,7 +957,8 @@ class App(BaseTk):
 2. Программа распознает поле и покажет его слева в редакторе. Проверьте, что аспекты на нём стоят верно.
 Если какой-то аспект определился неверно, поставьте правильный из палитры.
 3. Нажмите «Найти шаблоны». Справа появятся до четырёх самых коротких схем: в них меньше всего аспектов.
-4. «Сохранить» записывает PNG, «Копировать» кладёт картинку в буфер обмена. Двойной клик по шаблону открывает его во весь размер."""),
+4. «Сохранить» записывает PNG, «Копировать» кладёт картинку в буфер обмена. Двойной клик по шаблону открывает его во весь размер.
+5. «Мой выбор» - вы решили ставить эту схему: программа вычтет из запасов аспекты, которые в ней надо поставить (по одному за клетку). Повторное нажатие возвращает их, выбор другого варианта отменяет прошлый."""),
         ("Правила соединения", """Соседние клетки соединяются, если один аспект входит в состав другого (например, Lux = Aer + Ignis, поэтому Lux соединяется и с Aer, и с Ignis). Одинаковые аспекты рядом НЕ соединяются.
 Список «Правила» вверху: «Обычные правила» - так работает игра; «Одинаковые рядом соединяются» - только если у вас сервер с изменёнными правилами."""),
         ("Редактор поля", """• Палитра внизу: ✋ рука, ✕ ластик, ⬡ дыра и иконки аспектов.
@@ -910,14 +973,15 @@ class App(BaseTk):
         ("Если решения нет", """Внизу окна (в строке состояния) программа пишет причину: какая пара аспектов не соединяется, какой аспект замурован дырами, или что все цепочки вместе не помещаются (тогда увеличьте радиус или уберите дыры)."""),
         ("Количество аспектов", """Программа читает количество со списка аспектов на скриншоте и пишет его в углу плитки в палитре ("?" - число не прочиталось). Двойной клик по плитке - ввести количество вручную; пусто - неизвестно.
 Количество не делает схемы длиннее: программа всегда ищет самые короткие. Но если коротких схем несколько, первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником.
-Количества запоминаются между запусками. Свежий скриншот списка обновляет их. Ctrl+K или кнопка «Количество аспекта…» задаёт число для аспекта, выбранного в палитре. «Сбросить количества» забывает все числа."""),
+Количества запоминаются между запусками. Свежий скриншот списка обновляет их. Ctrl+K или кнопка «Количество аспекта…» задаёт число для аспекта, выбранного в палитре. «Сбросить количества» забывает все числа.
+Кнопка «Мой выбор» под шаблоном вычитает из запасов аспекты, которые надо поставить по этой схеме. Нажмите её ещё раз, если передумали: аспекты вернутся."""),
         ("Горячие клавиши", """Сочетания работают в любой раскладке и подписаны на кнопках.
 • Ctrl+O - открыть скриншоты, Ctrl+V - вставить скриншот, Ctrl+L - очистить всё.
 • Enter или F5 - найти шаблоны, Ctrl+P - переключить правила, Ctrl+T - тема.
 • Ctrl+H - история, F2 - как получить аспекты, F1 - справка.
 • Ctrl+минус / Ctrl+плюс - радиус поля, Ctrl+N - стандартное поле, Ctrl+E - очистить поле, Ctrl+R - сбросить к распознанному.
 • Ctrl+K - количество выбранного в палитре аспекта, Ctrl+Shift+K - сбросить все количества.
-• Ctrl+1…4 - копировать вариант 1…4, Ctrl+Shift+1…4 - сохранить его.
+• Ctrl+1…4 - копировать вариант 1…4, Ctrl+Shift+1…4 - сохранить его, Alt+1…4 - «Мой выбор» (списать аспекты из запасов).
 • Esc - снова «рука»; в отдельных окнах Esc закрывает окно.
 • Окно варианта: Ctrl+S сохранить, Ctrl+C копировать. История: Enter показать, Ctrl+F загрузить поле, Ctrl+O папка, Del удалить. Гайд: Ctrl+Tab - другая вкладка."""),
         ("Как получить аспекты", """Кнопка «Как получить аспекты» (F2) открывает пошаговый гайд для Minecraft с Thaumcraft 4. В нём две вкладки: «Таумометр» - что и в каком порядке сканировать, и «Соединение» - как получить каждый аспект на столе исследований."""),
