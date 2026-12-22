@@ -90,15 +90,37 @@ def crop_cell(img, x, y, s):
 
 
 # --- распознавание цифр (шрифт Minecraft), шаблоны из data/digits.json ---
+def _drop_top(white):
+    """Убрать белые пятна, связанные с верхним краем окна (это иконка над числом, а не цифры)."""
+    m = np.zeros_like(white)
+    m[0] = white[0]
+    while True:
+        g = m.copy()
+        g[1:] |= m[:-1]; g[:-1] |= m[1:]; g[:, 1:] |= m[:, :-1]; g[:, :-1] |= m[:, 1:]
+        g &= white
+        if (g == m).all():
+            return white & ~m
+        m = g
+
+
 def glyphs_of_slot2(img, x, y, s, wide=False):
     """Число в правом нижнем углу ячейки: глифы справа налево (цифры выровнены по правому краю)."""
     x0, x1 = int(round(x - 4 * s)), int(round(x + 17 * s))
-    y0, y1 = (int(round(y + 4 * s)), int(round(y + 17 * s))) if wide else (int(round(y + 6 * s)), int(round(y + 15 * s)))
+    if wide == "strip":                             # светлая иконка касается числа: срезать её сверху
+        y0, y1 = int(round(y + 3 * s)), int(round(y + 17 * s))
+    elif wide:
+        y0, y1 = int(round(y + 4 * s)), int(round(y + 17 * s))
+    else:
+        y0, y1 = int(round(y + 6 * s)), int(round(y + 15 * s))
     sub = np.asarray(img.convert("RGB").crop((x0, y0, x1, y1)), dtype=np.int16)
     white = (sub.min(-1) > 200)
+    if wide == "strip":
+        white = _drop_top(white)
     hb = int(round(7 * s)) + 1                      # строка цифр: полоса высотой в цифру, где больше всего белого
     if wide and white.shape[0] > hb:                # широкое окно (в нижних рядах числа сдвинуты)
-        cnt = white.sum(1)
+        # строку ищем по правому краю, где всегда стоит последняя цифра (слева может светиться иконка)
+        # при равенстве берём полосу, где меньше белого слева (меньше захвачено иконки)
+        cnt = (white[:, -int(round(8 * s)):].sum(1) * 1000 - white.sum(1)) if wide == "strip" else white.sum(1)
         r0 = int(np.argmax([cnt[r:r + hb].sum() for r in range(white.shape[0] - hb + 1)]))
         white = white[r0:r0 + hb]
     cols = np.nonzero(white.any(0))[0]
@@ -199,10 +221,12 @@ def read_inventory(img, cx, cy, s, tpl, digits):
             gl, unc = glyphs_of_slot2(img, x, y, s)
             txt = digits.read(gl) if gl else ""
             if not txt.isdigit() or unc:              # не прочиталось: число могло съехать вниз или вверх
-                gl2, unc2 = glyphs_of_slot2(img, x, y, s, wide=True)
-                t2 = digits.read(gl2) if gl2 else ""
-                if t2.isdigit() and not unc2:
-                    txt, unc = t2, False
+                for mode in (True, "strip"):
+                    gl2, unc2 = glyphs_of_slot2(img, x, y, s, wide=mode)
+                    t2 = digits.read(gl2) if gl2 else ""
+                    if t2.isdigit() and not unc2 and len(t2) == len(gl2):   # опознаны все цифры, ничего не отброшено
+                        txt, unc = t2, False
+                        break
             if txt.isdigit() and not unc:
                 cnt = int(txt)
             else:
