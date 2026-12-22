@@ -365,14 +365,28 @@ function linked(a, b, same) {
 }
 function relations(same) { return NAMES.map(function (a) { var o = []; NAMES.forEach(function (b, j) { if (linked(a, b, same)) o.push(j); }); return Int32Array.from(o); }); }
 function rngOf(seed) { return function () { seed = seed + 0x6D2B79F5 | 0; var t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
-var INF = 10000;
+var INF = 1 << 29;
+var STEP = 1024, PEN = 8;     // цена клетки и наибольший штраф за аспект, которого мало: длина всегда важнее запаса
+/* Штраф за аспект по запасу {аспект: число|null}: чем больше аспекта, тем охотнее он идёт в схему. */
+function stockPenalty(stock) {
+  stock = stock || {};
+  var top = 0, out = {};
+  Object.keys(stock).forEach(function (a) { var n = stock[a]; if (n !== null && n >= 0 && n > top) top = n; });
+  NAMES.forEach(function (a) {
+    var n = stock[a];
+    out[a] = top <= 0 ? 0 : (n === undefined || n === null || n < 0) ? PEN / 2 : roundEven(PEN * (1 - Math.log1p(n) / Math.log1p(top)));
+  });
+  return out;
+}
 
-function setup(cells, fixed, same) {
+function setup(cells, fixed, same, stock) {
   var P = { cells: cells, C: cells.length, rel: relations(same), same: same, term: [] }, ci = {};
   cells.forEach(function (c, i) { ci[c] = i; });
   P.ci = ci;
   P.nb = cells.map(function (c) { var q = c.split(",").map(Number), o = []; NEIGH.forEach(function (d) { var i = ci[key(q[0] + d[0], q[1] + d[1])]; if (i !== undefined) o.push(i); }); return o; });
-  P.w = new Int16Array(P.C * K).fill(1);
+  var pen = stockPenalty(stock);
+  P.w = new Int32Array(P.C * K);
+  for (var i0 = 0; i0 < P.C; i0++) NAMES.forEach(function (a, k) { P.w[i0 * K + k] = STEP + pen[a]; });
   D_.locked.forEach(function (a) { for (var i = 0; i < P.C; i++) P.w[i * K + AI[a]] = INF; });      // не открытые игроком аспекты
   Object.keys(fixed).sort().forEach(function (c) { var i = ci[c]; P.w.fill(INF, i * K, i * K + K); P.w[i * K + AI[fixed[c]]] = 0; P.term.push(i * K + AI[fixed[c]]); });
   return P;
@@ -380,7 +394,7 @@ function setup(cells, fixed, same) {
 function table(P, w) {
   var n = P.term.length - 1, size = P.C * K, D = new Array(1 << n);
   for (var S = 1; S < 1 << n; S++) {
-    var X = new Int16Array(size).fill(INF), v, i;
+    var X = new Int32Array(size).fill(INF), v, i;
     if (!(S & S - 1)) X[P.term[31 - Math.clz32(S)]] = 0;
     else {
       var low = S & -S;
@@ -389,7 +403,7 @@ function table(P, w) {
         for (v = 0; v < size; v++) { var t = A[v] + B[v] - w[v]; if (A[v] < INF && B[v] < INF && t < X[v]) X[v] = t; }
       }
     }
-    // Дейкстра по корзинам: стоимость шага 0 или 1
+    // Дейкстра по корзинам (стоимости целые)
     var lev = [];
     for (v = 0; v < size; v++) if (X[v] < INF) (lev[X[v]] || (lev[X[v]] = [])).push(v);
     for (var d = 0; d < lev.length; d++) {
@@ -420,36 +434,46 @@ function trace(P, D, w, rnd) {
   }
   return used;
 }
-function solveShortest(cells, fixed, same, want, limit) {
-  var P = setup(cells, fixed, same), n = P.term.length;
+function solveShortest(cells, fixed, same, want, limit, stock) {
+  var P = setup(cells, fixed, same, stock), n = P.term.length;
   if (n < 2 || n > 10) return { sols: [], proven: false };
   var t0 = Date.now(), rnd = rngOf(1), heap = [], seen = new Set(), best = null, sols = new Map();
+  var len = function (lb) { return Math.floor(lb / STEP); };
   var push = function (ban) {
     var id = ban.slice().sort(function (a, b) { return a - b; }).join(); if (seen.has(id)) return; seen.add(id);
     var w = P.w.slice(); ban.forEach(function (v) { w[v] = INF; });
     var D = table(P, w), lb = D[D.length - 1][P.term[n - 1]];
-    if (lb < INF) heap.push({ lb: lb, ban: ban, D: D, w: w });
+    if (lb < INF && (best === null || len(lb) === len(best))) heap.push({ lb: lb, ban: ban, D: D, w: w });
   };
   push([]);
-  while (heap.length) {
-    var m = 0; for (var i = 1; i < heap.length; i++) if (heap[i].lb < heap[m].lb) m = i;
-    if (best !== null && (heap[m].lb > best || sols.size >= want)) break;
+  while (heap.length && sols.size < want) {
     if (Date.now() - t0 > limit || heap.length > 60) return { sols: finish(sols, fixed, want, same), proven: best !== null };
-    var h = heap.splice(m, 1)[0], clash = null;
+    var m = 0; for (var i = 1; i < heap.length; i++) if (heap[i].lb < heap[m].lb) m = i;
+    var h = heap.splice(m, 1)[0], clash = null, fresh = [];
+    if (best !== null && len(h.lb) > len(best)) break;
     for (var tr = 0; tr < 60; tr++) {
-      var by = {}, bad = null, lay = {};
-      trace(P, h.D, h.w, rnd).forEach(function (v) { var c = (v / K) | 0; if (by[c] !== undefined) bad = [by[c], v]; by[c] = v; lay[P.cells[c]] = NAMES[v % K]; });
+      var by = {}, bad = null, lay = {}, used = trace(P, h.D, h.w, rnd);
+      used.forEach(function (v) { var c = (v / K) | 0; if (by[c] !== undefined) bad = [by[c], v]; by[c] = v; lay[P.cells[c]] = NAMES[v % K]; });
       if (bad) { clash = bad; continue; }
-      best = h.lb;
-      sols.set(Object.keys(lay).sort().map(function (c) { return c + lay[c]; }).join(), lay);
+      if (best === null) best = h.lb;
+      var id = Object.keys(lay).sort().map(function (c) { return c + lay[c]; }).join();
+      if (!sols.has(id)) { sols.set(id, { lb: h.lb, lay: lay, id: id }); fresh.push(used); }
       if (sols.size >= want * 3) break;
     }
-    if (best === null) { push(h.ban.concat(clash[0])); push(h.ban.concat(clash[1])); }
+    if (!fresh.length && clash) { push(h.ban.concat(clash[0])); push(h.ban.concat(clash[1])); }
+    // другие схемы той же длины: по очереди запрещаем аспекты найденной
+    fresh.slice(0, 2).forEach(function (used) {
+      if (sols.size >= want) return;
+      Array.from(used).sort(function (a, b) { return a - b; }).forEach(function (v) {
+        if (!fixed[P.cells[(v / K) | 0]] && Date.now() - t0 < limit / 2) push(h.ban.concat(v));
+      });
+    });
   }
   return { sols: finish(sols, fixed, want, same), proven: true };
 }
 function finish(sols, fixed, want, same) {
-  return Array.from(sols.values()).slice(0, want).map(function (lay) {
+  return Array.from(sols.values()).sort(function (a, b) { return a.lb - b.lb || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0); }).slice(0, want).map(function (s) {
+    var lay = s.lay;
     var edges = [], placed = {};
     Object.keys(lay).forEach(function (c) {
       if (!fixed[c]) placed[c] = lay[c];
@@ -477,7 +501,7 @@ function solveGreedy(cells, fixed, same, want, limit) {
           for (var b = 0; b < rel.length; b++) {
             var u = nb[a] * K + rel[b];
             if (left.indexOf(u) >= 0) { goal = [v, u]; break; }
-            if (P.w[u] !== 1) continue;
+            if (P.w[u] >= INF) continue;
             var nd = dist[v] + 1 + 0.6 * rnd(); if (nd < dist[u]) { dist[u] = nd; prev[u] = v; open.push(u); }
           }
         }
@@ -492,7 +516,8 @@ function solveGreedy(cells, fixed, same, want, limit) {
     if (!ok || cost > best) continue;
     if (cost < best) { best = cost; sols.clear(); }
     var lay = {}; for (c in tree) lay[P.cells[c]] = NAMES[tree[c] % K];
-    sols.set(Object.keys(lay).sort().map(function (c) { return c + lay[c]; }).join(), lay);
+    var id = Object.keys(lay).sort().map(function (c) { return c + lay[c]; }).join();
+    sols.set(id, { lb: cost, lay: lay, id: id });
   }
   return finish(sols, fixed, want, same);
 }
@@ -533,23 +558,23 @@ function diagnose(cells, fixed, same) {
   return { possible: true, why: "Подходящая схема не нашлась: для всех цепочек сразу не хватает места. Сверьте поле с игрой, особенно дыры." };
 }
 /* Полный поиск: [схемы], доказано ли, объяснение. */
-function find(cells, fixed, same, limit) {
+function find(cells, fixed, same, limit, stock) {
   var d = diagnose(cells, fixed, same);
   if (!d.possible) return { sols: [], proven: true, why: d.why };
-  var r = solveShortest(cells, fixed, same, 4, limit || 12000);
+  var r = solveShortest(cells, fixed, same, 4, limit || 12000, stock);
   if (!r.sols.length && !r.proven) r.sols = solveGreedy(cells, fixed, same, 4, 6000);
   r.why = d.why;
   return r;
 }
 
-if (IN_NODE) module.exports = { analyze: analyze, analyzePhoto: analyzePhoto, guessCorners: guessCorners, find: find, solveShortest: solveShortest, solveGreedy: solveGreedy, hexCells: hexCells, homography: homography, linked: linked, NEIGH: NEIGH };
+if (IN_NODE) module.exports = { analyze: analyze, analyzePhoto: analyzePhoto, guessCorners: guessCorners, find: find, solveShortest: solveShortest, solveGreedy: solveGreedy, stockPenalty: stockPenalty, hexCells: hexCells, homography: homography, linked: linked, NEIGH: NEIGH };
 else if (typeof importScripts !== "undefined") onmessage = function (ev) {
   var m = ev.data, out;
   try {
     if (m.op === "analyze") out = analyze(m.img);
     else if (m.op === "corners") out = guessCorners(m.img);
     else if (m.op === "photo") out = analyzePhoto(m.img, m.corners);
-    else out = find(m.cells, m.fixed, m.same);
+    else out = find(m.cells, m.fixed, m.same, 0, m.stock);
     postMessage({ id: m.id, out: out });
   } catch (e) { postMessage({ id: m.id, err: String(e.message || e) }); }
 };

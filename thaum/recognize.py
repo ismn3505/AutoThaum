@@ -263,6 +263,10 @@ class BoardClassifier:
             names.append(n)
             T.append(_shadow(c))
             M.append(m)
+        for f, n in (("spiritus_game.png", "Spiritus"),):        # вырезано из игры: на пергаменте Spiritus светлый, не как чистая иконка
+            names.append(n)
+            T.append(np.asarray(Image.open(os.path.join(data_dir(), f)).convert("RGBA"), dtype=np.float32))
+            M.append(_br <= 16.5)
         for f in ("empty_cell.png", "empty_hover.png"):      # пустая клетка: обычная и подсвеченная под курсором
             names.append("")
             T.append(np.asarray(Image.open(os.path.join(data_dir(), f)).convert("RGBA"), dtype=np.float32))

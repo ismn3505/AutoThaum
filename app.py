@@ -115,6 +115,8 @@ class App(BaseTk):
         except Exception:
             pass
         self.settings = load_settings()
+        self.inv = {a: (None if v is None else int(v)) for a, v in self.settings.get("stock", {}).items() if a in A.ALL}
+        self._edited = set(self.settings.get("stock_edited", []))
         self.theme_name = self.settings.get("theme", TH.DEFAULT_THEME)
         if self.theme_name not in TH.THEMES:
             self.theme_name = TH.DEFAULT_THEME
@@ -139,7 +141,7 @@ class App(BaseTk):
         self.header = tk.Canvas(self, height=52, highlightthickness=0, bd=0)
         self.header.pack(fill="x")
         mk = lambda text, cmd: ttk.Button(self.header, text=text, command=cmd)
-        self.go = mk("Найти шаблоны", self.find)
+        self.go = mk("Найти шаблоны (Enter)", self.find)
         self.go.configure(state="disabled")
         self.mode = ttk.Combobox(self.header, values=MODES, state="readonly", width=22)
         self.mode.current(0)
@@ -147,9 +149,10 @@ class App(BaseTk):
         self.theme_box.set(self.theme_name)
         self.theme_box.bind("<<ComboboxSelected>>", lambda e: self.set_theme(self.theme_box.get()))
         # элементы шапки по порядку: ("w", виджет) или ("t", текст)
-        self._hdr = [("w", mk("Открыть скриншоты…", self.open_files)), ("w", mk("Вставить (Ctrl+V)", self.paste)),
-                     ("w", mk("Очистить", self.clear)), ("t", "Правила:"), ("w", self.mode), ("w", self.go),
-                     ("w", mk("История", self.open_history)), ("w", mk("Как получить аспекты", self.open_guide)), ("w", mk("Справка (F1)", self.open_help)), ("t", "Тема:"), ("w", self.theme_box)]
+        self._hdr = [("w", mk("Открыть скриншоты… (Ctrl+O)", self.open_files)), ("w", mk("Вставить (Ctrl+V)", self.paste)),
+                     ("w", mk("Очистить (Ctrl+L)", self.clear)), ("t", "Правила (Ctrl+P):"), ("w", self.mode), ("w", self.go),
+                     ("w", mk("История (Ctrl+H)", self.open_history)), ("w", mk("Как получить аспекты (F2)", self.open_guide)),
+                     ("w", mk("Справка (F1)", self.open_help)), ("t", "Тема (Ctrl+T):"), ("w", self.theme_box)]
         self._hdr_ids = []
         for kind, obj in self._hdr:
             if kind == "w":
@@ -171,10 +174,16 @@ class App(BaseTk):
         ttk.Button(bar, text="−", width=3, command=lambda: self._change_radius(-1)).pack(side="left", padx=(2, 0))
         self.rad_var = tk.StringVar(value="–")
         ttk.Label(bar, textvariable=self.rad_var, width=3, anchor="center").pack(side="left")
-        ttk.Button(bar, text="+", width=3, command=lambda: self._change_radius(1)).pack(side="left", padx=(0, 10))
-        ttk.Button(bar, text="Стандартное", command=self._standard).pack(side="left", padx=2)
-        ttk.Button(bar, text="Очистить поле", command=self._clear_aspects).pack(side="left", padx=2)
-        ttk.Button(bar, text="Сбросить к распознанному", command=self._reset_recognized).pack(side="left", padx=2)
+        ttk.Button(bar, text="+", width=3, command=lambda: self._change_radius(1)).pack(side="left", padx=(0, 2))
+        ttk.Label(bar, text="(Ctrl −/+)", style="Muted.TLabel").pack(side="left", padx=(0, 8))
+        ttk.Button(bar, text="Стандартное (Ctrl+N)", command=self._standard).pack(side="left", padx=2)
+        ttk.Button(bar, text="Очистить поле (Ctrl+E)", command=self._clear_aspects).pack(side="left", padx=2)
+        ttk.Button(bar, text="Сбросить к распознанному (Ctrl+R)", command=self._reset_recognized).pack(side="left", padx=2)
+        bar2 = ttk.Frame(left)
+        bar2.pack(fill="x", padx=4, pady=(4, 0))
+        ttk.Label(bar2, text="Запасы:").pack(side="left")
+        ttk.Button(bar2, text="Количество аспекта… (Ctrl+K)", command=self.edit_count).pack(side="left", padx=2)
+        ttk.Button(bar2, text="Сбросить количества (Ctrl+Shift+K)", command=self.reset_counts).pack(side="left", padx=2)
         self.board = tk.Canvas(left, width=420, height=300, highlightthickness=0)
         self.board.pack(fill="both", expand=True, padx=4, pady=(4, 0))
         self.hint_var = tk.StringVar(value="Перетащите сюда скриншот стола исследований (можно несколько: страницы списка аспектов)")
@@ -193,10 +202,14 @@ class App(BaseTk):
         self.pal.bind("<B1-Motion>", self._pal_motion)
         self.pal.bind("<ButtonRelease-1>", self._pal_release)
         self.pal.bind("<Motion>", self._pal_hover)
+        self.pal.bind("<Double-Button-1>", self._pal_count)
         self.pal.bind("<Configure>", self._pal_resized)
         self.bind("<Escape>", lambda e: self._select_tool("hand"))
         self.bind("<F1>", lambda e: self.open_help())
         self.bind("<F2>", lambda e: self.open_guide())
+        self.bind("<Return>", lambda e: self._hotkey(self.find))
+        self.bind("<KP_Enter>", lambda e: self._hotkey(self.find))
+        self.bind("<F5>", lambda e: self._hotkey(self.find))
         self.board.bind("<Configure>", lambda e: self._show_board())
 
         res = ttk.LabelFrame(pw, text="Готовые шаблоны (двойной клик — во весь размер)")
@@ -333,15 +346,48 @@ class App(BaseTk):
         if items:
             self._analyze_async(items)
 
+    def _hotkey(self, fn):
+        if str(self.go.cget("state")) != "disabled" or fn is not self.find:
+            fn()
+        return "break"
+
+    def _toggle_mode(self):
+        self.mode.current(1 - self.mode.current())
+        self.status.set("Правила: " + self.mode.get())
+
+    def _toggle_theme(self):
+        names = list(TH.THEMES)
+        nxt = names[(names.index(self.theme_name) + 1) % len(names)]
+        self.theme_box.set(nxt)
+        self.set_theme(nxt)
+
+    def _result_action(self, n, save):
+        if n < len(self.result_imgs):
+            (self.save(self.result_imgs[n], n) if save else self.copy(self.result_imgs[n]))
+
+    # физические клавиши Windows (keycode): работают в любой раскладке, в том числе в русской
+    KEYS = {79: "open", 86: "paste", 76: "clear", 80: "mode", 72: "history", 84: "theme", 78: "standard",
+            69: "empty", 82: "reset", 75: "count", 189: "less", 109: "less", 187: "more", 107: "more"}
+
     def _ctrl_key(self, ev):
-        """Сочетания по физической клавише: работают в любой раскладке."""
-        if ev.keycode == 86:              # V (в русской раскладке - М)
-            self.paste()
+        """Ctrl+клавиша для всех кнопок окна."""
+        shift = bool(ev.state & 0x1)
+        if 49 <= ev.keycode <= 52:                     # Ctrl+1..4 копировать вариант, Ctrl+Shift+1..4 сохранить
+            self._result_action(ev.keycode - 49, shift)
             return "break"
+        act = self.KEYS.get(ev.keycode)
+        if not act:
+            return None
+        {"open": self.open_files, "paste": self.paste, "clear": self.clear, "mode": self._toggle_mode,
+         "history": self.open_history, "theme": self._toggle_theme, "standard": self._standard,
+         "empty": self._clear_aspects, "reset": self._reset_recognized,
+         "count": self.reset_counts if shift else self.edit_count,
+         "less": lambda: self._change_radius(-1), "more": lambda: self._change_radius(1)}[act]()
+        return "break"
 
     def clear(self):
         self.result_imgs, self._last = [], None
-        self.shots, self.cells, self.inv, self.solutions = [], {}, {}, []
+        self.shots, self.cells, self.solutions = [], {}, []           # запасы остаются: это ваш инвентарь
         self.radius = 0
         self._recognized = None
         self._after_field_change()
@@ -388,9 +434,11 @@ class App(BaseTk):
         merged = R.merge_inventory([a for _, a in reversed(self.shots)])
         old = dict(self.inv)
         for k, v in merged.items():
-            if k in old and old[k] != merged[k] and old[k] is not None and v is not None and self._user_edited(k):
-                continue
+            if v is None and old.get(k) is not None:
+                continue                      # число не прочиталось: оставляем известное
             self.inv[k] = v
+            self._edited.discard(k)          # свежий скриншот важнее ручной правки
+        self._save_stock()
         self._after_field_change()
         self._fill_inv()
         if self.cells:
@@ -401,7 +449,59 @@ class App(BaseTk):
             self.status.set("Поле исследования не найдено на скриншоте.")
 
     def _user_edited(self, k):
-        return k in getattr(self, "_edited", set())
+        return k in self._edited
+
+    def _save_stock(self):
+        self.settings["stock"] = dict(self.inv)
+        self.settings["stock_edited"] = sorted(self._edited)
+        save_settings(self.settings)
+
+    def _pal_count(self, ev):
+        """Двойной клик по аспекту в палитре: ввести, сколько его в запасе."""
+        key = self._pal_at(ev)
+        if key not in A.ALL:
+            return
+        self.edit_count(key)
+
+    def edit_count(self, key=None):
+        key = key or (self.tool if self.tool in A.ALL else None)
+        if not key:
+            self.status.set("Выберите аспект в палитре, затем задайте его количество.")
+            return
+        cur = self.inv.get(key)
+        s = simpledialog.askstring("Количество аспекта", f"Сколько у вас {key}?\n"
+                                   "Чем больше, тем охотнее программа ставит его в схемы (длина схем от этого не меняется).\n"
+                                   "Пусто - количество неизвестно.", initialvalue="" if cur is None else str(cur), parent=self)
+        if s is None:
+            return
+        s = s.strip()
+        if s and not s.isdigit():
+            messagebox.showwarning("AutoThaum", "Нужно целое число, например 150.")
+            return
+        if s:
+            self.inv[key] = int(s)
+        else:
+            self.inv.pop(key, None)
+        self._edited.add(key)
+        self._save_stock()
+        self._draw_palette()
+        self.status.set(f"{key}: {s or 'количество неизвестно'}. " + self._stock_note())
+
+    def reset_counts(self):
+        if not self.inv:
+            self.status.set("Количества аспектов и так не заданы.")
+            return
+        if not messagebox.askyesno("AutoThaum", "Забыть количество всех аспектов? Схемы будут подбираться без учёта запасов."):
+            return
+        self.inv, self._edited = {}, set()
+        self._save_stock()
+        self._draw_palette()
+        self.status.set("Количества аспектов сброшены.")
+
+    def _stock_note(self):
+        n = sum(1 for v in self.inv.values() if v is not None)
+        return (f"Запасы учтены ({n} аспектов): из самых коротких схем первыми идут те, где больше аспектов, которых у вас много."
+                if n else "Запасы не заданы: двойной клик по аспекту в палитре - ввести количество.")
 
     # ----------------------------------------------------------- превью
     def _board_cells(self):
@@ -492,6 +592,13 @@ class App(BaseTk):
                 if key not in self._pal_imgs:
                     self._pal_imgs[key] = ImageTk.PhotoImage(self.sprites.get(key, T - 4))
                 self.pal.create_image(x + T / 2 - 1, y + T / 2 - 1, image=self._pal_imgs[key])
+                if key in self.inv:
+                    n = self.inv[key]
+                    txt = "?" if n is None else (str(n) if n < 1000 else f"{n // 1000}k")
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (1, 1)):
+                        self.pal.create_text(x + T - 3 + dx, y + T - 2 + dy, text=txt, anchor="se", font=("Segoe UI", 8, "bold"), fill="#000000")
+                    self.pal.create_text(x + T - 3, y + T - 2, text=txt, anchor="se", font=("Segoe UI", 8, "bold"),
+                                         fill="#ffffff" if n else "#ff9a6a")
 
     def _pal_at(self, ev):
         T = self.TILE + 2
@@ -504,7 +611,11 @@ class App(BaseTk):
     def _pal_hover(self, ev):
         key = self._pal_at(ev)
         if key:
-            self.hint_var.set(dict(self.pal_items)[key])
+            tip = dict(self.pal_items)[key]
+            if key in A.ALL:
+                n = self.inv.get(key, "нет данных") if key in self.inv else "нет данных"
+                tip += f"  ·  в запасе: {'не прочитано' if n is None else n}  ·  двойной клик - изменить"
+            self.hint_var.set(tip)
 
     def _select_tool(self, key):
         self.tool = key
@@ -655,8 +766,9 @@ class App(BaseTk):
 
     # ------------------------------------------------------------- запас
     def _fill_inv(self):
-        """Панели запаса в окне больше нет: количества берутся со скриншотов (непрочитанные считаются как UNKNOWN_COUNT)."""
-        return
+        """Количества показываются числами на плитках палитры: перерисовать её."""
+        if hasattr(self, "pal_items"):
+            self._draw_palette()
 
     # ------------------------------------------------------------ решение
     def _field(self):
@@ -669,6 +781,7 @@ class App(BaseTk):
         if self._searching:
             return
         field = ex, fixed, sl = self._field()
+        stock = dict(self.inv)
         if len(fixed) < 2:
             messagebox.showinfo("AutoThaum", "На поле меньше двух аспектов — соединять нечего.")
             return
@@ -681,7 +794,7 @@ class App(BaseTk):
             try:
                 possible, why = S.diagnose(ex, fixed, same_links=sl)
                 if possible:
-                    sols, proven = S.solve_shortest(ex, fixed, same_links=sl)
+                    sols, proven = S.solve_shortest(ex, fixed, same_links=sl, stock=stock)
                     if not sols and not proven:      # точный поиск не успел - подбираем и оставляем самые короткие
                         found, _m = S.solve_auto(ex, fixed, {a: 999 for a in A.ALL}, same_links=sl, tries=600)
                         sols = [s for s in found if s.cost == found[0].cost]
@@ -711,7 +824,8 @@ class App(BaseTk):
             return
         note = "одинаковые аспекты рядом соединяются" if sl else None
         self.status.set(f"Кратчайших схем: {len(sols)}, добавить аспектов: {sols[0].cost}."
-                        + (" Короче не бывает." if proven else " Возможно, есть и короче: поле слишком сложное для полной проверки."))
+                        + (" Короче не бывает." if proven else " Возможно, есть и короче: поле слишком сложное для полной проверки.")
+                        + (" Первыми идут схемы, где больше аспектов из ваших запасов." if any(v for v in self.inv.values()) else ""))
         self._last = (sols, ex, note)
         for i, s in enumerate(sols):
             self.result_imgs.append(RN.render(s, ex, self.sprites, sc=1.8, title=f"Вариант {i + 1} · {s.cost} клеток", subtitle=note))
@@ -749,8 +863,9 @@ class App(BaseTk):
             lab.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-1 * (e.delta // 120), "units"))
             bar = ttk.Frame(fr)
             bar.pack(pady=2)
-            ttk.Button(bar, text="Сохранить", command=lambda im=img, n=i: self.save(im, n)).pack(side="left", padx=2)
-            ttk.Button(bar, text="Копировать", command=lambda im=img: self.copy(im)).pack(side="left", padx=2)
+            hk = f" (Ctrl+{i + 1})" if i < 4 else ""
+            ttk.Button(bar, text="Сохранить" + (f" (Ctrl+Shift+{i + 1})" if i < 4 else ""), command=lambda im=img, n=i: self.save(im, n)).pack(side="left", padx=2)
+            ttk.Button(bar, text="Копировать" + hk, command=lambda im=img: self.copy(im)).pack(side="left", padx=2)
         self.canvas.yview_moveto(0)
 
     def _open_full(self, img, n):
@@ -768,6 +883,10 @@ class App(BaseTk):
         ph = ImageTk.PhotoImage(img)
         cv.image = ph
         cv.create_image(0, 0, image=ph, anchor="nw")
+        win.title(f"Вариант {n + 1} - Esc закрыть, Ctrl+S сохранить, Ctrl+C копировать")
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.bind("<Control-KeyPress>", lambda e: (self.save(img, n) if e.keycode == 83 else self.copy(img) if e.keycode == 67 else None))
+        win.focus_set()
 
     # ------------------------------------------------------------- справка
     HELP = [
@@ -788,7 +907,19 @@ class App(BaseTk):
 • Радиус − / + меняет размер поля. «Стандартное» - радиус 3, «Очистить поле» - убрать все аспекты, «Сбросить к распознанному» - вернуть то, что прочитано со скриншота.
 • Esc - снова выбрать «руку».
 Подсказка к инструменту показывается над палитрой при наведении."""),
-        ("Если решения нет", """Внизу окна (в строке состояния) программа пишет причину: какая пара аспектов не соединяется, какой аспект замурован дырами, или что все цепочки вместе не помещаются (тогда увеличьте радиус или уберите дыры). Количество аспектов в запасе не учитывается: считается, что всех хватает."""),
+        ("Если решения нет", """Внизу окна (в строке состояния) программа пишет причину: какая пара аспектов не соединяется, какой аспект замурован дырами, или что все цепочки вместе не помещаются (тогда увеличьте радиус или уберите дыры)."""),
+        ("Количество аспектов", """Программа читает количество со списка аспектов на скриншоте и пишет его в углу плитки в палитре ("?" - число не прочиталось). Двойной клик по плитке - ввести количество вручную; пусто - неизвестно.
+Количество не делает схемы длиннее: программа всегда ищет самые короткие. Но если коротких схем несколько, первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником.
+Количества запоминаются между запусками. Свежий скриншот списка обновляет их. Ctrl+K или кнопка «Количество аспекта…» задаёт число для аспекта, выбранного в палитре. «Сбросить количества» забывает все числа."""),
+        ("Горячие клавиши", """Сочетания работают в любой раскладке и подписаны на кнопках.
+• Ctrl+O - открыть скриншоты, Ctrl+V - вставить скриншот, Ctrl+L - очистить всё.
+• Enter или F5 - найти шаблоны, Ctrl+P - переключить правила, Ctrl+T - тема.
+• Ctrl+H - история, F2 - как получить аспекты, F1 - справка.
+• Ctrl+минус / Ctrl+плюс - радиус поля, Ctrl+N - стандартное поле, Ctrl+E - очистить поле, Ctrl+R - сбросить к распознанному.
+• Ctrl+K - количество выбранного в палитре аспекта, Ctrl+Shift+K - сбросить все количества.
+• Ctrl+1…4 - копировать вариант 1…4, Ctrl+Shift+1…4 - сохранить его.
+• Esc - снова «рука»; в отдельных окнах Esc закрывает окно.
+• Окно варианта: Ctrl+S сохранить, Ctrl+C копировать. История: Enter показать, Ctrl+F загрузить поле, Ctrl+O папка, Del удалить. Гайд: Ctrl+Tab - другая вкладка."""),
         ("Как получить аспекты", """Кнопка «Как получить аспекты» (F2) открывает пошаговый гайд для Minecraft с Thaumcraft 4. В нём две вкладки: «Таумометр» - что и в каком порядке сканировать, и «Соединение» - как получить каждый аспект на столе исследований."""),
         ("История", """Каждый найденный набор сохраняется. Кнопка «История»: просмотр записей, «Показать в окне» - вернуть схемы справа, «Загрузить поле» - вернуть поле в редактор, «Папка» - открыть файлы, «Удалить». Файлы лежат в папке history рядом с программой (или в %APPDATA%\\AutoThaum)."""),
         ("Темы и иконки", """«Тема» вверху переключает тёмную и светлую темы; выбор запоминается. Тёмные и серые иконки аспектов подсвечены сиянием, чтобы их было видно на любом фоне.
@@ -842,6 +973,8 @@ class App(BaseTk):
         win.images = (big, small)
         nb = ttk.Notebook(win)
         nb.pack(fill="both", expand=True, padx=6, pady=6)
+        nb.enable_traversal()                        # Ctrl+Tab - следующая вкладка
+        win.bind("<Escape>", lambda e: win.destroy())
         accent = self.pc["brass_light"] if self.theme_name == "Тёмная" else "#5a3d0c"
 
         def page(title):
@@ -1054,10 +1187,15 @@ class App(BaseTk):
             if d:
                 os.startfile(state["sel"][1] if state["sel"] else d)
 
-        ttk.Button(btns, text="Показать в окне", command=load_results).pack(side="left", padx=2)
-        ttk.Button(btns, text="Загрузить поле", command=load_field).pack(side="left", padx=2)
-        ttk.Button(btns, text="Папка", command=open_folder).pack(side="left", padx=2)
-        ttk.Button(btns, text="Удалить", command=delete).pack(side="left", padx=2)
+        ttk.Button(btns, text="Показать в окне (Enter)", command=load_results).pack(side="left", padx=2)
+        ttk.Button(btns, text="Загрузить поле (Ctrl+F)", command=load_field).pack(side="left", padx=2)
+        ttk.Button(btns, text="Папка (Ctrl+O)", command=open_folder).pack(side="left", padx=2)
+        ttk.Button(btns, text="Удалить (Del)", command=delete).pack(side="left", padx=2)
+        win.bind("<Return>", lambda e: (load_results(), "break")[1])
+        win.bind("<KP_Enter>", lambda e: (load_results(), "break")[1])
+        win.bind("<Delete>", lambda e: delete())
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.bind("<Control-KeyPress>", lambda e: (load_field() if e.keycode == 70 else open_folder() if e.keycode == 79 else None, "break")[1])
         lb.bind("<<ListboxSelect>>", show)
         lb.bind("<Double-1>", lambda e: load_results())
         if entries:

@@ -11,7 +11,7 @@ wk.onerror = function (e) { Object.keys(calls).forEach(function (k) { calls[k][1
 function ask(op, m) { return new Promise(function (ok, no) { m.op = op; m.id = ++callId; calls[m.id] = [ok, no]; wk.postMessage(m); }); }
 
 // ---------------------------------------------------------------- состояние
-var S = { R: 3, cells: {} }, undo = [], tool = "hand", drag = null, busy = false, theme = store("theme") || "dark", results = null, pics = {};
+var S = { R: 3, cells: {} }, stock = store("stock") || {}, undo = [], tool = "hand", drag = null, busy = false, theme = store("theme") || "dark", results = null, pics = {};
 function hexCells(R) { var o = []; for (var q = -R; q <= R; q++) for (var r = Math.max(-R, -q - R); r <= Math.min(R, -q + R); r++) o.push(q + "," + r); return o; }
 function blank(R, keep) { var c = {}; hexCells(R).forEach(function (k) { c[k] = keep && keep[k] ? keep[k] : { exists: true, aspect: null }; }); return c; }
 function snap() { return JSON.stringify(S); }
@@ -142,7 +142,10 @@ function buildPalette() {
     b.dataset.n = n;
     b.setAttribute("aria-label", TOOLS[n] ? TOOLS[n][1] : n);
     if (TOOLS[n]) b.textContent = TOOLS[n][0];
-    else { var i = el("img"); i.alt = ""; i.src = "icons/" + theme + "/" + n + ".png"; b.appendChild(i); }
+    else {
+      var i = el("img"); i.alt = ""; i.src = "icons/" + theme + "/" + n + ".png"; b.appendChild(i);
+      if (stock[n] !== undefined) { b.appendChild(el("span", stock[n] === null ? "?" : stock[n] < 1000 ? String(stock[n]) : Math.floor(stock[n] / 1000) + "k", "cnt" + (stock[n] ? "" : " zero"))); b.setAttribute("aria-label", n + ", в запасе " + stock[n]); }
+    }
     b.onclick = function () { pick(n); };
     p.appendChild(b);
   });
@@ -151,7 +154,7 @@ function buildPalette() {
 function pick(n) {
   tool = n;
   Array.prototype.forEach.call($("pal").children, function (b) { b.classList.toggle("on", b.dataset.n === n); });
-  $("tool").textContent = TOOLS[n] ? TOOLS[n][1] : n + " (" + (GUIDE.meaning[n] || "") + "): нажмите на клетку";
+  $("tool").textContent = TOOLS[n] ? TOOLS[n][1] : n + " (" + (GUIDE.meaning[n] || "") + ")" + (stock[n] != null ? ", в запасе " + stock[n] : "") + ": нажмите на клетку";
 }
 $("bUndo").onclick = function () { if (undo.length) { S = JSON.parse(undo.pop()); refresh(); } };
 $("bLess").onclick = function () { if (S.R > 1) change(function () { S.R--; S.cells = blank(S.R, S.cells); }); };
@@ -258,12 +261,12 @@ $("bFind").onclick = function () {
   if (busy) return;
   var was = snap(), st = JSON.parse(was), cells = Object.keys(st.cells).filter(function (k) { return st.cells[k].exists; }).sort();
   setBusy(true); status("Ищу кратчайшие схемы…");
-  ask("find", { cells: cells, fixed: fixedOf(st), same: false }).then(function (r) {
+  ask("find", { cells: cells, fixed: fixedOf(st), same: false, stock: stock }).then(function (r) {
     if (snap() !== was) return status("Поле изменилось во время поиска. Нажмите «Найти схемы» ещё раз.");
     results = r.sols.length ? { st: st, sols: r.sols } : null;
     showResults();
     if (!results) return status(r.why);
-    status("Кратчайших схем: " + r.sols.length + ", добавить аспектов: " + r.sols[0].cost + "." + (r.proven ? " Короче не бывает." : " Возможно, есть и короче: поле слишком сложное для полной проверки."));
+    status("Кратчайших схем: " + r.sols.length + ", добавить аспектов: " + r.sols[0].cost + "." + (r.proven ? " Короче не бывает." : " Возможно, есть и короче: поле слишком сложное для полной проверки.") + (Object.keys(stock).some(function (a) { return stock[a]; }) ? " Первыми идут схемы, где больше аспектов из ваших запасов." : ""));
     remember(results);
     $("res").scrollIntoView({ behavior: "smooth" });
   }).catch(function (e) { status("Ошибка: " + e.message); }).then(function () { setBusy(false); });
@@ -310,6 +313,7 @@ function pair(a) { var p = el("div"); p.appendChild(asp(GUIDE.recipes[a][0])); p
 $("bMenu").onclick = function () {
   var s = sheet("Меню"), add = function (t, f) { var b = el("button", t); b.style.cssText = "display:block;width:100%;margin-top:10px"; b.onclick = f; s.appendChild(b); };
   add("История", showHistory);
+  add("Запасы аспектов", showStock);
   add("Как получить аспекты", function () { showGuide(0); });
   add("Справка", showHelp);
   add(theme === "dark" ? "Светлая тема" : "Тёмная тема", function () { setTheme(theme === "dark" ? "light" : "dark"); closeSheet(); });
@@ -327,6 +331,27 @@ function showHistory() {
     };
     r.style.marginTop = "8px"; r.appendChild(b); r.appendChild(d); c.appendChild(cv); c.appendChild(r); s.appendChild(c);
   });
+}
+function showStock() {
+  var s = sheet("Запасы аспектов"), g = el("div", null, "stock"), r = el("div", null, "row"), clr = el("button", "Сбросить все");
+  s.appendChild(el("p", "Впишите, сколько у вас каждого аспекта. Схемы останутся самыми короткими, но первыми пойдут те, где больше аспектов, которых у вас много. Пустое поле - количество неизвестно."));
+  DATA.all.forEach(function (a) {
+    var l = el("label"), i = el("img"), inp = el("input");
+    i.alt = ""; i.src = "icons/" + theme + "/" + a + ".png";
+    inp.type = "number"; inp.min = "0"; inp.inputMode = "numeric"; inp.value = stock[a] == null ? "" : stock[a]; inp.setAttribute("aria-label", a);
+    inp.onchange = function () {
+      var v = inp.value.trim();
+      if (v === "") delete stock[a]; else stock[a] = Math.max(0, Math.floor(Number(v)) || 0);
+      store("stock", stock); buildPalette();
+    };
+    l.appendChild(i); l.appendChild(el("span", a)); l.appendChild(inp); g.appendChild(l);
+  });
+  clr.onclick = function () {
+    if (clr.textContent === "Сбросить все") { clr.textContent = "Точно сбросить?"; return; }
+    stock = {}; store("stock", stock); buildPalette(); showStock(); status("Количества аспектов сброшены.");
+  };
+  r.style.marginTop = "12px"; r.appendChild(clr);
+  s.appendChild(g); s.appendChild(r);
 }
 function showGuide(tab) {
   var s = sheet("Как получить аспекты"), t = el("div", null, "row tabs");
@@ -359,6 +384,7 @@ function showHelp() {
    ["Скриншот с компьютера", "Отправьте его себе в мессенджер, откройте на телефоне и нажмите «Поделиться», затем AutoThaum. Скриншот распознаётся точнее фото."],
    ["Редактор", "Выберите аспект и нажмите на клетку. Рука переставляет аспекты, ластик убирает, «дыра» убирает или возвращает клетку. «Отменить» возвращает предыдущий шаг."],
    ["Что проверить на поле", "Аспекты и дыры. Если что-то определилось неверно, особенно на фото, поставьте правильный аспект из палитры."],
+   ["Запасы аспектов", "Меню → «Запасы аспектов»: впишите, сколько у вас каждого аспекта. Количество не делает схемы длиннее, но среди самых коротких первыми идут те, где больше аспектов, которых у вас много. Например, при 150 Praecantatio он охотнее станет посредником. Число видно в углу плитки в палитре."],
    ["Правила", "Соседние клетки соединяются, если один аспект входит в состав другого. Например, Lux = Aer + Ignis. Одинаковые аспекты не соединяются."],
    ["Интернет", "Не нужен: всё считается на телефоне, снимки никуда не отправляются."]
   ].forEach(function (x) { s.appendChild(el("h2", x[0])); s.appendChild(el("p", x[1])); });

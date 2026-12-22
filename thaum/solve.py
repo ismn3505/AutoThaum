@@ -254,10 +254,29 @@ def diagnose(cells, fixed, same_links=False, limit=3):
 
 
 # ---------------------------------------------------------------- кратчайшие схемы
+STEP = 1024          # цена одной добавленной клетки; штраф за запас всегда меньше, поэтому длина важнее запаса
+PEN = 8              # наибольший штраф за аспект, которого почти нет
+
+
+def stock_penalty(stock, names):
+    """Штраф за каждый аспект: чем больше его в запасе, тем меньше штраф.
+    stock: {аспект: количество | None}. Неизвестное количество - средний штраф; пустой запас - штрафов нет."""
+    import math
+    known = [n for n in (stock or {}).values() if n is not None and n >= 0]
+    top = max(known, default=0)
+    if top <= 0:
+        return {a: 0 for a in names}
+    out = {}
+    for a in names:
+        n = (stock or {}).get(a)
+        out[a] = PEN // 2 if n is None or n < 0 else round(PEN * (1 - math.log1p(n) / math.log1p(top)))
+    return out
+
+
 class _Exact:
     """Точный поиск схемы с наименьшим числом добавленных клеток (дерево Штейнера на парах «клетка-аспект»)."""
 
-    def __init__(self, cells, fixed, same_links):
+    def __init__(self, cells, fixed, same_links, stock=None):
         import numpy as np
         self.np = np
         self.names = [a for a in A.ALL if (A.components(a) is not None or a in A.PRIMALS) and a not in A.LOCKED]
@@ -275,7 +294,8 @@ class _Exact:
         for c, i in ci.items():
             for k, (dq, dr) in enumerate(L.NEIGH):
                 self.nb[i, k] = ci.get((c[0] + dq, c[1] + dr), C)
-        self.w = np.ones((C, K))
+        pen = stock_penalty(stock, self.names)
+        self.w = np.tile(np.array([STEP + pen[a] for a in self.names], dtype=float), (C, 1))
         for a in A.LOCKED & set(self.names):
             self.w[:, ix[a]] = np.inf
         for c, a in fixed.items():
@@ -338,16 +358,16 @@ class _Exact:
         return used
 
 
-def solve_shortest(cells, fixed, same_links=False, want=4, seed=1, limit=12.0):
-    """Только кратчайшие схемы. Возвращает (решения, доказано).
-    доказано=True: короче не бывает (а если решений нет - их нет вовсе)."""
+def solve_shortest(cells, fixed, same_links=False, want=4, seed=1, limit=12.0, stock=None):
+    """Только кратчайшие схемы; из них первыми идут те, что больше расходуют аспекты, которых много в запасе.
+    Возвращает (решения, доказано). доказано=True: короче не бывает (а если решений нет - их нет вовсе)."""
     import time
     if len(fixed) < 2:
         return [], False
     if len(fixed) > 10:
         return [], False
     t0, rng = time.time(), random.Random(seed)
-    ex = _Exact(cells, fixed, same_links)
+    ex = _Exact(cells, fixed, same_links, stock)
     best, sols, num, heap, seen = None, {}, 0, [], set()
 
     def push(ban):
@@ -360,18 +380,18 @@ def solve_shortest(cells, fixed, same_links=False, want=4, seed=1, limit=12.0):
             w[v] = ex.np.inf
         D = ex.table(w)
         lb = float(D[-1][ex.term[-1]])
-        if lb < float("inf"):
+        if lb < float("inf") and (best is None or lb // STEP == best // STEP):
             num += 1
             heapq.heappush(heap, (lb, num, ban, D, w))
 
     push(frozenset())
-    while heap:
-        if best is not None and (heap[0][0] > best or len(sols) >= want):
-            break
+    while heap and len(sols) < want:
         if time.time() - t0 > limit:
-            return _finish(sols, fixed, want, same_links), best is not None
+            return _finish(sols, fixed, want, same_links, ex), best is not None
         lb, _, ban, D, w = heapq.heappop(heap)
-        clash = None
+        if best is not None and lb // STEP > best // STEP:
+            break
+        clash, new = None, []
         for _ in range(60):
             used = ex.trace(D, w, rng)
             by = {}
@@ -381,21 +401,30 @@ def solve_shortest(cells, fixed, same_links=False, want=4, seed=1, limit=12.0):
             if bad:
                 clash = (bad[0], sorted(by[bad[0]])[:2])
                 continue
-            best = lb
-            lay = {ex.cells[c]: ex.names[a] for c, a in used}
-            sols[tuple(sorted(lay.items()))] = lay
+            if best is None:
+                best = lb
+            k = tuple(sorted((ex.cells[c], ex.names[a]) for c, a in used))
+            if k not in sols:
+                sols[k] = (lb, dict(k))
+                new.append(used)
             if len(sols) >= want * 3:
                 break
-        if best is None:                       # одна клетка занята дважды: запрещаем по очереди каждый из вариантов
+        if not new and clash:                  # одна клетка занята дважды: запрещаем по очереди каждый из вариантов
             c, (a1, a2) = clash
             push(ban | {(c, a1)})
             push(ban | {(c, a2)})
-    return _finish(sols, fixed, want, same_links), True
+        for used in new[:2]:                   # другие схемы той же длины: по очереди запрещаем аспекты найденной
+            if len(sols) >= want:
+                break
+            for v in sorted(used):
+                if ex.cells[v[0]] not in fixed and time.time() - t0 < limit / 2:
+                    push(ban | {v})
+    return _finish(sols, fixed, want, same_links, ex), True
 
 
-def _finish(sols, fixed, want, same_links):
+def _finish(sols, fixed, want, same_links, ex=None):
     out = []
-    for lay in sols.values():
+    for _lb, lay in sorted(sols.values(), key=lambda v: (v[0], sorted(v[1].items()))):
         placed = {c: (a, "have") for c, a in lay.items() if c not in fixed}
         full = dict(fixed)
         full.update({c: a for c, (a, _) in placed.items()})
