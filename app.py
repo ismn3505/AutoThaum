@@ -1059,7 +1059,7 @@ class App(BaseTk):
             head(tx2, n, [a])
             pair(tx2, a)
             tx2.insert("end", "\n")
-            tx2.insert("end", f"Аддон {G.ADDON_FROM[a]}." + (" Состав взят с вики, на вашем сервере не проверен." if a in ("Ira", "Invidia") else "") + "\n", "note")
+            tx2.insert("end", f"Аддон {G.ADDON_FROM[a]}." + (" Состав взят с вики, на вашем сервере не проверен." if a in ("Ira", "Invidia", "Gula") else "") + "\n", "note")
         tx2.configure(state="disabled")
         self._guide_nb, self._guide_tx = nb, (tx, tx2)
 

@@ -14,12 +14,12 @@ MEANING = {
     "Arbor": "дерево", "Auram": "аура", "Vitium": "порча", "Alienis": "потустороннее", "Sensus": "чувства",
     "Cognitio": "разум", "Humanus": "человек", "Instrumentum": "инструмент", "Telum": "оружие", "Tutamen": "броня",
     "Fabrico": "ремесло", "Machina": "механизм", "Pannus": "ткань", "Perfodio": "копание", "Lucrum": "богатство",
-    "Messis": "урожай", "Meto": "жатва", "Infernus": "ад", "Tempus": "время", "Ira": "гнев", "Invidia": "зависть",
+    "Messis": "урожай", "Meto": "жатва", "Infernus": "ад", "Tempus": "время", "Ira": "гнев", "Invidia": "зависть", "Gula": "обжорство",
 }
 
-ADDON = ["Infernus", "Tempus", "Ira", "Invidia"]          # не из самого Thaumcraft, а из аддонов сервера
-ADDON_RECIPES = {"Infernus": ("Ignis", "Praecantatio"), "Tempus": ("Vacuos", "Ordo"), "Ira": ("Telum", "Ignis"), "Invidia": ("Sensus", "Fames")}
-ADDON_FROM = {"Infernus": "Forbidden Magic", "Tempus": "Magic Bees", "Ira": "Forbidden Magic", "Invidia": "Forbidden Magic"}
+ADDON = ["Infernus", "Tempus", "Ira", "Invidia", "Gula"]          # не из самого Thaumcraft, а из аддонов сервера
+ADDON_RECIPES = {"Infernus": ("Ignis", "Praecantatio"), "Tempus": ("Vacuos", "Ordo"), "Ira": ("Telum", "Ignis"), "Invidia": ("Sensus", "Fames"), "Gula": ("Fames", "Vacuos")}
+ADDON_FROM = {"Infernus": "Forbidden Magic", "Tempus": "Magic Bees", "Ira": "Forbidden Magic", "Invidia": "Forbidden Magic", "Gula": "Forbidden Magic"}
 
 PREPARE = [
     "Сделайте жезл: палка и два железных наконечника (наконечник - 5 железных самородков буквой П, самородки получаются из слитка).",

@@ -24,6 +24,7 @@ RECIPES = {
     "Tempus": ("Vacuos", "Ordo"),
     "Ira": ("Telum", "Ignis"),        # Forbidden Magic; состав с вики и из TC Research Helper
     "Invidia": ("Sensus", "Fames"),   # оттуда же
+    "Gula": ("Fames", "Vacuos"),      # Forbidden Magic, оттуда же
 }
 
 # аспекты, которые игрок ещё не открыл: в схемы не ставятся

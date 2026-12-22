@@ -373,7 +373,7 @@ function showGuide(tab) {
     s.appendChild(el("p", "Выберите на столе исследований два аспекта и соедините их. Одно соединение тратит по одному очку каждого и даёт одно очко нового. Порядок такой, что обе части уже получены раньше."));
     GUIDE.order.forEach(function (a, i) {
       head(i + 1, [a]); s.appendChild(pair(a));
-      if (GUIDE.addonFrom[a]) s.appendChild(el("p", "Аддон " + GUIDE.addonFrom[a] + "." + (a === "Ira" || a === "Invidia" ? " Состав взят с вики, на вашем сервере не проверен." : ""), "note"));
+      if (GUIDE.addonFrom[a]) s.appendChild(el("p", "Аддон " + GUIDE.addonFrom[a] + "." + (a === "Ira" || a === "Invidia" || a === "Gula" ? " Состав взят с вики, на вашем сервере не проверен." : ""), "note"));
     });
   }
 }

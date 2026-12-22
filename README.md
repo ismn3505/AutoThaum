@@ -12,7 +12,7 @@
 - Горячие клавиши на всех кнопках (Windows), подписаны прямо на кнопках.
 - Редактор поля, история, тёмная и светлая темы.
 - Гайд, как получить все аспекты: таумометром или соединением.
-- Знает аспекты Infernus, Ira, Invidia (Forbidden Magic) и Tempus (Magic Bees).
+- Знает аспекты Infernus, Ira, Invidia, Gula (Forbidden Magic) и Tempus (Magic Bees).
 - Работает без интернета.
 
 ## Скачать

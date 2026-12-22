@@ -7,7 +7,7 @@ from thaum import aspects as A
 
 src = [f for f in glob.glob('screens/*.png') if os.path.basename(f).startswith('i-was-really')][0]
 im = Image.open(src).convert('RGBA')
-names = ['?'] + [n for n in A.ALL if n not in ('Infernus', 'Invidia', 'Ira', 'Tempus')]
+names = ['?'] + [n for n in A.ALL if n not in ('Infernus', 'Invidia', 'Ira', 'Tempus', 'Gula')]
 assert len(names) == 49, len(names)
 PITCH, X0 = 67.0, 40.0
 ROWY = [38, 106, 174, 240]

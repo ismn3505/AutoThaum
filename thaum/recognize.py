@@ -90,12 +90,17 @@ def crop_cell(img, x, y, s):
 
 
 # --- распознавание цифр (шрифт Minecraft), шаблоны из data/digits.json ---
-def glyphs_of_slot2(img, x, y, s):
+def glyphs_of_slot2(img, x, y, s, wide=False):
     """Число в правом нижнем углу ячейки: глифы справа налево (цифры выровнены по правому краю)."""
     x0, x1 = int(round(x - 4 * s)), int(round(x + 17 * s))
-    y0, y1 = int(round(y + 6 * s)), int(round(y + 15 * s))
+    y0, y1 = (int(round(y + 4 * s)), int(round(y + 17 * s))) if wide else (int(round(y + 6 * s)), int(round(y + 15 * s)))
     sub = np.asarray(img.convert("RGB").crop((x0, y0, x1, y1)), dtype=np.int16)
     white = (sub.min(-1) > 200)
+    hb = int(round(7 * s)) + 1                      # строка цифр: полоса высотой в цифру, где больше всего белого
+    if wide and white.shape[0] > hb:                # широкое окно (в нижних рядах числа сдвинуты)
+        cnt = white.sum(1)
+        r0 = int(np.argmax([cnt[r:r + hb].sum() for r in range(white.shape[0] - hb + 1)]))
+        white = white[r0:r0 + hb]
     cols = np.nonzero(white.any(0))[0]
     if len(cols) == 0:
         return [], False
@@ -189,8 +194,15 @@ def read_inventory(img, cx, cy, s, tpl, digits):
             order = tpl.classify_slot(cell)
             if dim and order[0][1] < 0.75:     # тёмная ячейка и ничего похожего на иконку
                 continue
+            if order[0][1] < 0.55:             # незнакомый значок (аспект аддона): не приписывать его число чужому
+                continue
             gl, unc = glyphs_of_slot2(img, x, y, s)
             txt = digits.read(gl) if gl else ""
+            if not txt.isdigit() or unc:              # не прочиталось: число могло съехать вниз или вверх
+                gl2, unc2 = glyphs_of_slot2(img, x, y, s, wide=True)
+                t2 = digits.read(gl2) if gl2 else ""
+                if t2.isdigit() and not unc2:
+                    txt, unc = t2, False
             if txt.isdigit() and not unc:
                 cnt = int(txt)
             else:
